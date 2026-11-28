@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Isom Studio 검색 결과 복사",
+  "version": "1.2.0",
+  "description": "쿠팡 상품명과 지원 사이트의 상품·SNS 게시물 링크를 Isom Studio용으로 복사합니다.",
+  "permissions": ["activeTab", "scripting", "clipboardWrite", "storage"],
+  "action": {
+    "default_title": "Isom Studio 검색 결과 복사",
+    "default_popup": "popup.html"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src 'none'"
+  }
+}

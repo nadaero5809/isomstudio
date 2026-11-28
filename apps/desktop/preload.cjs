@@ -1,0 +1,1 @@
+const {contextBridge,ipcRenderer}=require('electron');contextBridge.exposeInMainWorld('isom',{pickFolder:()=>ipcRenderer.invoke('isom:pick-folder'),connect:()=>ipcRenderer.invoke('isom:connect'),openOutput:id=>ipcRenderer.invoke('isom:open-output',id),openExternal:url=>ipcRenderer.invoke('isom:open-external',url)});

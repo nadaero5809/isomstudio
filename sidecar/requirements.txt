@@ -1,0 +1,11 @@
+# 목표 제품 런타임 (첫 오프라인 빌드는 Python 표준 라이브러리)
+fastapi
+uvicorn[standard]
+pydantic
+aiosqlite
+loguru
+pillow
+edge-tts
+faster-whisper
+playwright
+rapidocr-onnxruntime

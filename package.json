@@ -1,0 +1,15 @@
+{
+  "name": "isom-studio",
+  "version": "0.23.3",
+  "private": true,
+  "description": "Isom Studio · 쇼츠 자동화 MVP",
+  "main": "apps/desktop/main.cjs",
+  "workspaces": ["apps/*", "packages/*"],
+  "scripts": {
+    "build": "node tools/build.cjs",
+    "dev": "node tools/start.cjs",
+    "test": "node --test tests/*.test.cjs"
+  },
+  "dependencies": {"playwright-core": "1.62.1", "react": "19.3.0", "react-dom": "19.3.0"},
+  "devDependencies": {"electron": "45.4.1", "vite": "8.3.4", "typescript": "^5.9.3", "@types/react": "^19.0.0", "@types/react-dom": "^19.0.0"}
+}

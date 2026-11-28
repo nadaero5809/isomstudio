@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Isom Studio 검색 결과 복사</title>
+  <link rel="stylesheet" href="popup.css">
+  <script type="module" src="popup.mjs"></script>
+</head>
+<body>
+  <main>
+    <h1>이솜스튜디오 · 후보 가져오기</h1>
+    <p>현재 탭에서 보이는 상품·영상 후보를 최대 30개 가져옵니다.</p>
+    <button type="button" id="connect" hidden>이 편에 연결</button>
+    <button type="button" id="send" hidden>후보 보내기</button>
+    <button type="button" id="copy" hidden>이 탭의 후보 링크 복사</button>
+    <p role="status" id="status"></p>
+    <textarea id="result" aria-label="복사할 후보 목록" readonly hidden></textarea>
+    <p>쿠팡 상세 페이지에서 복사한 상품명은 앱의 <strong>해외 검색어</strong>에, 해외 후보 목록은 <strong>브라우저 결과 가져오기</strong>에 붙여넣으세요.</p>
+  </main>
+</body>
+</html>

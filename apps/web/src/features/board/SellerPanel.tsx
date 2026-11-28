@@ -1,0 +1,49 @@
+import React,{useEffect,useRef,useState} from 'react';
+import type {SourceItem} from './collection';
+import {SellerCatalog} from './SellerCatalog';
+type SellerJob={id:string;kind:string;status:string;progress:number;error?:string;createdAt:string;input:{platform?:string;productUrl?:string;itemId?:string};result?:{count?:number;itemIds?:string[];title?:string;unavailableReferences?:number;bytes?:number;duration?:number;width?:number;height?:number}};
+type Reply={jobs:SellerJob[];errors:{line?:number;id?:string;error:string}[]};
+type Api=<T>(path:string,body?:unknown)=>Promise<T>;
+const states:Record<string,string>={queued:'대기',running:'처리 중',done:'완료',blocked:'접근 제한',failed:'실패',interrupted:'중단'};
+const platforms=['타오바오','1688','알리','아마존'];
+export function supportedLink(url:string){try{const u=new URL(url);const hostname=u.hostname.toLowerCase();return u.protocol==='https:'&&(
+ (['item.taobao.com','detail.tmall.com','www.taobao.com'].includes(hostname)&&u.pathname==='/item.htm'&&u.searchParams.has('id'))||
+ (['detail.1688.com','www.1688.com'].includes(hostname)&&u.pathname.startsWith('/offer/'))||
+ (/^(www\.|ko\.|m\.)?aliexpress\.(com|us)$/.test(hostname)&&u.pathname.startsWith('/item/'))||
+ (/^(www\.)?amazon\.(com|co\.jp|de|co\.uk|ca)$/.test(hostname)&&/\/(dp|gp\/product)\//.test(u.pathname))
+)}catch{return false}}
+export function SellerPanel({projectId,productUrl,items,selected,addSelected,api,onRefresh,openExternal,showCatalog=false}:{
+ projectId:string;productUrl:string;items:SourceItem[];selected:string[];addSelected:(ids:string[])=>void;api:Api;onRefresh:()=>Promise<unknown>;openExternal:(url:string)=>void;showCatalog?:boolean}){
+ const links=()=>[...new Set([productUrl,...items.filter(x=>x.origin!=='seller').map(x=>x.url)].filter(supportedLink))].slice(0,12);
+ const [mode,setMode]=useState<'scan'|'html'|'feed'|'catalog'>(showCatalog?'catalog':'scan'),[expanded,setExpanded]=useState(true),[urls,setUrls]=useState(()=>links().join('\n')),[htmlUrl,setHtmlUrl]=useState(()=>links()[0]||''),[htmlFile,setHtmlFile]=useState<File|null>(null),[feed,setFeed]=useState(''),[jobs,setJobs]=useState<SellerJob[]>([]),[busy,setBusy]=useState(''),[error,setError]=useState(''),[message,setMessage]=useState('');
+ const htmlRef=useRef<HTMLInputElement>(null);
+ const candidates=items.filter(x=>x.origin==='seller'&&x.metadata?.sellerVideo);
+ const ready=candidates.filter(x=>x.local_path);
+ const canDownload=candidates.filter(x=>selected.includes(x.id)&&!x.local_path&&x.metadata?.downloadable).filter(x=>!jobs.some(j=>j.kind.endsWith('.download')&&j.input.itemId===x.id&&['queued','running'].includes(j.status)));
+ async function refresh(){setJobs(await api<SellerJob[]>('/api/collect/seller/status/'+projectId))}
+ useEffect(()=>{let alive=true;const read=async()=>{try{const r=await api<SellerJob[]>('/api/collect/seller/status/'+projectId);if(alive)setJobs(r)}catch{}};void read();const timer=setInterval(read,2100);return()=>{alive=false;clearInterval(timer)}},[projectId]);
+ async function run(label:string,fn:()=>Promise<void>){if(busy)return;setBusy(label);setError('');setMessage('');try{await fn();await refresh();await onRefresh()}catch(e){setError(e instanceof Error?e.message:String(e))}finally{setBusy('')}}
+ function scan(force=false){void run('검색 요청',async()=>{const list=urls.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);const r=await api<Reply>('/api/collect/seller/scan',{projectId,urls:list,force});setMessage(r.jobs.length+'건 검사 등록 / 재사용'+(r.errors.length?' · 오류 '+r.errors.map(x=>x.line+'행').join(', '):''));if(r.errors.length)setError(r.errors.map(e=>e.line+'행: '+e.error).join(' · '))})}
+ function parseSaved(){if(!htmlFile)return;void run('저장 HTML 분석',async()=>{if(htmlFile.size>4*1024*1024)throw Error('HTML 최대 4MB입니다.');const result=await api<SellerJob>('/api/collect/seller/parse',{projectId,productUrl:htmlUrl.trim(),html:await htmlFile.text()});setMessage('영상 후보 '+(result.result?.count||0)+'개 등록');if(result.error)setError(result.error)})}
+ function parseFeed(){void run('상품 영상 정보 등록',async()=>{const records=feed.split(/\r?\n/).filter(x=>x.trim()).map(line=>{const [productUrl,mediaUrl,title]=line.split('\t');return {productUrl:productUrl?.trim(),mediaUrl:mediaUrl?.trim(),title:title?.trim()}});const r=await api<{count:number;errors:{line:number;error:string}[]}>('/api/collect/seller/feed',{projectId,records});setMessage(r.count+'건 등록');if(r.errors.length)setError(r.errors.map(x=>x.line+'행: '+x.error).join(' · '))})}
+ function download(){void run('다운로드 예약',async()=>{const r=await api<Reply>('/api/collect/seller/download',{projectId,ids:canDownload.slice(0,20).map(x=>x.id)});setMessage(r.jobs.length+'개 영상 다운로드 대기열 등록');if(r.errors.length)setError(r.errors.map(x=>x.error).join(' · '))})}
+ const done=jobs.filter(x=>x.kind.endsWith('.scan')&&x.status==='done').length;
+ const active=jobs.filter(x=>['running','queued'].includes(x.status)&&!(x.input.itemId&&ready.some(r=>r.id===x.input.itemId))).length;
+ useEffect(()=>{if(ready.length)void refresh().catch(()=>{})},[ready.length]);
+ return <section className="panel seller-panel">
+  <div className="panel-h"><span className="h">🛒 해외 판매자 영상 자동 수집</span><span className="r"><span className="tag g">{ready.length}개 준비</span><button className="btn xs" onClick={()=>setExpanded(!expanded)}>{expanded?'접기':'펼치기'}</button></span></div>
+  {expanded&&<div className="panel-b seller-body">
+    <div className="seller-platforms">{platforms.map(p=><span className="seller-source-chip" key={p}><i className="dot o"/><b>{p}</b><span>{candidates.filter(x=>x.platform===p).length}개 후보</span></span>)}</div>
+    <div className="subtabs seller-tabs">{([['catalog','상품 후보 비교'],['scan','상품 상세 링크'],['html','저장 HTML 분석'],['feed','판매자 제공 영상 주소']] as const).map(([v,l])=><button className={'subtab '+(mode===v?'on':'')} key={v} aria-pressed={mode===v} onClick={()=>{setMode(v);setMessage('');setError('')}}>{l}</button>)}</div>
+    {mode==='catalog'&&<SellerCatalog projectId={projectId} api={api} openExternal={openExternal} onCollected={async()=>{await refresh();await onRefresh()}}/>}
+    {mode==='scan'&&<><div className="compact-row"><label className="fl seller-input-label">해외 상품의 상세 페이지 링크 · 최대 12개</label><div className="spacer"/><button className="btn xs" onClick={()=>setUrls(links().join('\n'))} disabled={!links().length}>등록된 해외 링크 불러오기</button></div><textarea className="in" aria-label="해외 상품 상세 링크" rows={3} value={urls} onChange={e=>setUrls(e.target.value)} placeholder={'https://item.taobao.com/item.htm?id=…\nhttps://detail.1688.com/offer/….html'}/><div className="compact-row"><span className="tiny muted">공개 상품 페이지의 영상 메타데이터 검사 · 제한 시 중단</span><div className="spacer"/><button className="btn xs" disabled={!!busy||!urls.trim()} onClick={()=>scan(true)}>다시 검사</button><button className="btn sm primary" disabled={!!busy||!urls.trim()} onClick={()=>scan(false)}>🔎 영상 후보 자동 찾기</button></div></>}
+    {mode==='html'&&<><label className="fl">저장한 상품 페이지의 원본 URL</label><input aria-label="HTML 상품 원본 링크" className="in" value={htmlUrl} onChange={e=>setHtmlUrl(e.target.value)} placeholder="공식 상품 상세 URL"/><div className="compact-row"><input ref={htmlRef} type="file" hidden accept=".html,.htm,text/html" onChange={e=>setHtmlFile(e.target.files?.[0]||null)}/><button className="btn sm" onClick={()=>htmlRef.current?.click()}>📄 HTML 파일 고르기</button><span className="tiny muted truncate">{htmlFile?.name||'파일 미선택'}</span><div className="spacer"/><button className="btn sm primary" disabled={!!busy||!htmlFile||!htmlUrl.trim()} onClick={parseSaved}>영상 후보 분석</button></div><p className="mini-note">사용자가 정상적으로 확보한 HTML 파일만 텍스트로 분석합니다. 스크립트·로그인·외부 요청은 실행하지 않습니다.</p></>}
+    {mode==='feed'&&<><label className="fl">상품 URL + 탭 + 판매자 제공 직접 영상 URL + 탭 + 선택 제목</label><textarea aria-label="판매자 제공 영상 주소" className="in" rows={4} value={feed} onChange={e=>setFeed(e.target.value)} placeholder="한 줄에 한 영상 · 최대 60건"/><div className="compact-row"><span className="mini-note">공개 직접 파일 주소만 등록 · 판매자 제공 자료용</span><div className="spacer"/><button className="btn sm primary" disabled={!!busy||!feed.trim()} onClick={parseFeed}>영상 정보 등록</button></div></>}
+    {(busy||message||error)&&<div className={'seller-result '+(error?'bad':'')} role="status">{error||busy||message}</div>}
+    <div className="seller-overview"><span><b>{candidates.length}</b> 영상 후보</span><span><b>{ready.length}</b> 다운로드 완료</span><span><b>{active}</b> 작업 중</span><span><b>{done}</b> 상품 검사 완료</span></div>
+    {jobs.length>0&&<div className="seller-job-list" aria-label="판매자 수집 작업 상태">{jobs.slice(0,12).map(j=><div className="seller-job" key={j.id}><span className={'tag '+(j.status==='done'?'g':j.status==='blocked'||j.status==='failed'?'rd':'o')}>{states[j.status]||j.status}</span><span className="seller-job-name">{j.input.platform} · {j.kind.endsWith('.download')?'다운로드':j.kind.endsWith('.import')?'HTML 분석':'상품 검사'}<small title={j.input.productUrl}>{j.result?.title||j.input.productUrl?.split('/').pop()||'영상 파일'}</small></span><span className="seller-job-detail" title={j.error||''}>{j.error||(j.result?.count!==undefined?j.result.count+'개 후보'+(j.result.unavailableReferences?' · 제한 '+j.result.unavailableReferences+'건':''):j.result?.bytes?((j.result.bytes/1024/1024).toFixed(2)+'MB'):Math.round(j.progress*100)+'%')}</span>{j.input.productUrl&&<button className="btn xs ghost" onClick={()=>openExternal(j.input.productUrl!)}>출처 ↗</button>}</div>)}</div>}
+    <div className="seller-download"><button className="btn xs" disabled={!candidates.length} onClick={()=>addSelected(candidates.map(x=>x.id))}>＋ 찾은 후보 담기</button><div className="spacer"/><button className="btn sm green" disabled={!canDownload.length||!!busy} onClick={download}>⬇ 선택 영상 받기 {Math.min(20,canDownload.length)}개</button></div>
+    <p className="mini-note">공개 상품 페이지의 영상 후보입니다. 접근 제한·서명 주소·로그인 벽은 건너뛰며, 로컬 파일 직접 연결도 유지됩니다.</p>
+  </div>}
+ </section>
+}

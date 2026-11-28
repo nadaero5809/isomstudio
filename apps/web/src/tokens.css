@@ -1,0 +1,118 @@
+:root{
+  /* 바탕 */
+  --bg:#0b0e13; --bg2:#0f131a;
+  --topbar-a:#141b24; --topbar-b:#101620;
+  --sidebar-a:#111720; --sidebar-b:#0d121a;
+  --preview-a:#10161f; --preview-b:#0c1118;
+  --panel:#121922; --panel2:#171f29; --panel3:#1d2632;
+  --surface-1:#151d27; --surface-2:#161e28; --surface-2h:#1b2430;
+  --surface-hover:#26313f;
+  --inset:#0d131b; --inset2:#0e141c; --field:#0f151d;
+  --chip:#141b24; --chip2:#1a2431; --chip3:#22303d; --chip4:#22303f;
+  --modal-a:#151d27; --modal-b:#111720;
+  --sticky-bg:rgba(15,19,26,.97);
+  --cart-a:rgba(16,22,30,.72); --cart-b:rgba(16,22,30,.98);
+  --scrim:rgba(4,7,11,.66);
+  /* 선 */
+  --line:#212b38; --line2:#2c3847; --line3:#3a4859;
+  --line-soft:#19222d; --line-dash:#1e2935;
+  /* 글자 */
+  --tx:#e8eef7; --tx2:#a8b6c8; --tx3:#7d8ca4; --tx4:#6a7a92; --tx-mid:#c9d8e8;
+  /* 조작부 */
+  --media-a:#3d5169; --media-b:#1b2531; --media-c:#131a24;
+  --track:#2a3543; --track-h:#3a4757; --bar-off:#242f3c;
+  --sw-knob:#8d9cae; --range-knob:#cfdbe9; --sel-arrow:#7b8aa0;
+  /* 포인트 */
+  --orange:#ff8a3d; --orange2:#ffab6b; --orange-a:#ff9a52; --orange-b:#f4782a;
+  --orange-bg:color-mix(in srgb, var(--orange) 12%, transparent);
+  --orange-ln:color-mix(in srgb, var(--orange) 38%, transparent);
+  --orange-tx:#ffbf90; --on-accent:#2a1400;
+  --green:#35d07f; --green-bg:color-mix(in srgb, var(--green) 11%, transparent);
+  --green-ln:color-mix(in srgb, var(--green) 34%, transparent); --green-tx:#8fe9b7; --green-ink:#08281a;
+  --red:#f8675f; --red-bg:color-mix(in srgb, var(--red) 12%, transparent);
+  --red-ln:color-mix(in srgb, var(--red) 36%, transparent); --red-tx:#ff9a94;
+  --blue:#4e9dff; --blue-bg:color-mix(in srgb, var(--blue) 12%, transparent); --blue-tx:#9cc7ff;
+  --yellow:#ffd400; --yellow-bg:color-mix(in srgb, var(--yellow) 14%, transparent);
+  --yellow-ln:color-mix(in srgb, var(--yellow) 28%, transparent); --yellow-tx:#ffe37a;
+  --purple:#b78bff; --purple-tx:#c9acff;
+  --r:10px; --r2:8px;
+  --shadow:0 10px 30px rgba(0,0,0,.38);
+  --shadow-modal:0 24px 70px rgba(0,0,0,.6);
+  color-scheme:dark;
+}
+
+/* ---------- light : 클린 화이트 ---------- */
+html[data-theme="light"]{
+  --bg:#eef1f6; --bg2:#f4f6f9;
+  --topbar-a:#ffffff; --topbar-b:#f8fafc;
+  --sidebar-a:#ffffff; --sidebar-b:#f7f9fc;
+  --preview-a:#ffffff; --preview-b:#f6f8fb;
+  --panel:#ffffff; --panel2:#f4f7fb; --panel3:#eef2f7;
+  --surface-1:#f7f9fc; --surface-2:#ffffff; --surface-2h:#f4f8fd;
+  --surface-hover:#eef3f9;
+  --inset:#f5f8fc; --inset2:#eff3f8; --field:#ffffff;
+  --chip:#f1f5f9; --chip2:#eef2f7; --chip3:#e6ecf3; --chip4:#e2e8f0;
+  --modal-a:#ffffff; --modal-b:#ffffff;
+  --sticky-bg:rgba(255,255,255,.97);
+  --cart-a:rgba(255,255,255,.78); --cart-b:rgba(255,255,255,.98);
+  --scrim:rgba(15,23,42,.38);
+  --line:#e2e8f0; --line2:#d7dfe9; --line3:#c2cedd;
+  --line-soft:#edf1f7; --line-dash:#e6ebf2;
+  --tx:#111827; --tx2:#374151; --tx3:#64748b; --tx4:#737f8d; --tx-mid:#1f2937;
+  --media-a:#647a93; --media-b:#3c4b5d; --media-c:#2a3644;
+  --track:#dbe3ec; --track-h:#b6c2d1; --bar-off:#e2e8f0;
+  --sw-knob:#ffffff; --range-knob:#ffffff; --sel-arrow:#64748b;
+  --orange:#f97316; --orange2:#c2410c; --orange-a:#fb923c; --orange-b:#f97316;
+  --orange-bg:color-mix(in srgb, var(--orange) 10%, transparent);
+  --orange-ln:color-mix(in srgb, var(--orange) 34%, transparent);
+  --orange-tx:#b45309; --on-accent:#3b1500;
+  --green:#15803d; --green-bg:color-mix(in srgb, var(--green) 10%, transparent);
+  --green-ln:color-mix(in srgb, var(--green) 30%, transparent); --green-tx:#15803d; --green-ink:#ffffff;
+  --red:#dc2626; --red-bg:color-mix(in srgb, var(--red) 8%, transparent);
+  --red-ln:color-mix(in srgb, var(--red) 26%, transparent); --red-tx:#b91c1c;
+  --blue:#2563eb; --blue-bg:color-mix(in srgb, var(--blue) 9%, transparent); --blue-tx:#1d4ed8;
+  --yellow:#eab308; --yellow-bg:color-mix(in srgb, var(--yellow) 15%, transparent);
+  --yellow-ln:color-mix(in srgb, #b45309 26%, transparent); --yellow-tx:#a16207;
+  --purple:#7c3aed; --purple-tx:#6d28d9;
+  --shadow:0 10px 26px rgba(15,23,42,.10);
+  --shadow-modal:0 24px 60px rgba(15,23,42,.20);
+  color-scheme:light;
+}
+
+/* ---------- midnight : 미드나잇 네이비 ---------- */
+html[data-theme="midnight"]{
+  --bg:#0b1324; --bg2:#0e1729;
+  --topbar-a:#101c33; --topbar-b:#0c1526;
+  --sidebar-a:#0f1c31; --sidebar-b:#0a1222;
+  --preview-a:#0f1c31; --preview-b:#0a1222;
+  --panel:#131f38; --panel2:#17243f; --panel3:#1b2a49;
+  --surface-1:#16233c; --surface-2:#152340; --surface-2h:#1a2b4c;
+  --surface-hover:#22345a;
+  --inset:#0c1626; --inset2:#0e1a2d; --field:#0d1829;
+  --chip:#172743; --chip2:#16233c; --chip3:#1d2c4a; --chip4:#243454;
+  --modal-a:#152340; --modal-b:#101c33;
+  --sticky-bg:rgba(14,23,41,.97);
+  --cart-a:rgba(14,23,41,.75); --cart-b:rgba(14,23,41,.98);
+  --scrim:rgba(3,8,20,.66);
+  --line:#243454; --line2:#2b3d61; --line3:#3a5079;
+  --line-soft:#1a2942; --line-dash:#20304e;
+  --tx:#e6edf9; --tx2:#a7b8d4; --tx3:#8296b8; --tx4:#7286a6; --tx-mid:#c8d8ef;
+  --media-a:#33507c; --media-b:#16263e; --media-c:#0f1a2b;
+  --track:#2b3d61; --track-h:#3a5079; --bar-off:#22334f;
+  --sw-knob:#93a6c4; --range-knob:#cfe0f7; --sel-arrow:#8194b3;
+  --orange:#fb923c; --orange2:#fdba74; --orange-a:#fb923c; --orange-b:#ea800f;
+  --orange-bg:color-mix(in srgb, var(--orange) 14%, transparent);
+  --orange-ln:color-mix(in srgb, var(--orange) 38%, transparent);
+  --orange-tx:#fdba74; --on-accent:#2a1400;
+  --green:#34d399; --green-bg:color-mix(in srgb, var(--green) 12%, transparent);
+  --green-ln:color-mix(in srgb, var(--green) 32%, transparent); --green-tx:#6ee7b7; --green-ink:#04231a;
+  --red:#f87171; --red-bg:color-mix(in srgb, var(--red) 12%, transparent);
+  --red-ln:color-mix(in srgb, var(--red) 34%, transparent); --red-tx:#fca5a5;
+  --blue:#38bdf8; --blue-bg:color-mix(in srgb, var(--blue) 13%, transparent); --blue-tx:#7dd3fc;
+  --yellow:#fbbf24; --yellow-bg:color-mix(in srgb, var(--yellow) 14%, transparent);
+  --yellow-ln:color-mix(in srgb, var(--yellow) 28%, transparent); --yellow-tx:#fde68a;
+  --purple:#a78bfa; --purple-tx:#c4b5fd;
+  --shadow:0 12px 34px rgba(3,8,20,.55);
+  --shadow-modal:0 24px 70px rgba(3,8,20,.7);
+  color-scheme:dark;
+}
