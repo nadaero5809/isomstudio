@@ -1,5 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
-import {readyVideoCount,type FamousProject} from './Famous';
+import {eligibleVideos,type FamousProject} from './Famous';
 import type {ProductionRecord} from './Production';
 import {activeSearchStates,sourceStateLabel} from './features/board/collection';
 
@@ -30,7 +30,7 @@ function describe(project:ActivityProject){
   const sources=board?.sources||[];
   const finished=sources.filter(source=>!activeSearchStates.includes(source.state)).length;
   const searching=finished<sources.length;
-  const ready=Math.min(4,readyVideoCount(project.items.filter(item=>!production?.themeRejected?.includes(item.id)&&!production?.clipRejected?.includes(item.id))));
+  const ready=Math.min(4,eligibleVideos(project,production).length);
   const isFamous=production?.mode==='famous';
   const title=isFamous?'바이럴 쇼츠 자동생성':production?'쇼츠 자동 제작':board?'플랫폼 검색':'영상 작업';
   let percent=sources.length?Math.round(100*finished/sources.length):0;
@@ -41,7 +41,8 @@ function describe(project:ActivityProject){
     status=stages[production.state]||'편집 준비 중';
     if(production.state==='sources'){
       percent=20+ready*5;
-      status=ready<4?`편집용 원본 ${ready}/4개 · 추가 파일 필요`:'편집용 원본 준비';
+      const label=production.clearCaptionsOnly?'자막 미감지 원본':'편집용 원본';
+      status=ready<4?`${label} ${ready}/4개 · 추가 파일 필요`:`${label} 준비`;
     }
   }
   if(active){

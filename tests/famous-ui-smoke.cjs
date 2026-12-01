@@ -28,7 +28,7 @@ async function test(mode,browser){
  const port=await new Promise(resolve=>{const server=net.createServer();server.listen(0,'127.0.0.1',()=>{const n=server.address().port;server.close(()=>resolve(n))});});
  const token=crypto.randomBytes(32).toString('hex'),base='http://127.0.0.1:'+port;
  const headers={Authorization:'Bearer '+token};
- const launch=(scenario)=>spawn(rt.python,['-B','-u',path.join(rt.root,'tests/seller_fixture_server.py')],{stdio:'ignore',windowsHide:true,
+ const launch=(scenario)=>spawn(rt.python,['-B','-u',path.join(rt.root,'tests/seller_fixture_server.py')],{stdio:['ignore','ignore','inherit'],windowsHide:true,
    env:{...process.env,ISOM_FIXTURE_FAMOUS:scenario,ISOM_FIXTURE_BROWSER:'1',ISOM_DATA_DIR:temp,SIDECAR_TOKEN:token,
     SIDECAR_PORT:String(port),ISOM_FFMPEG:rt.ffmpeg,ISOM_FFPROBE:rt.ffprobe}});
  let server=launch(mode);
@@ -38,6 +38,7 @@ async function test(mode,browser){
   let live=false;
   for(let i=0;i<80;i++){
    try{if((await fetch(base+'/health',{headers})).ok){live=true;break;}}catch{}
+   if(server.exitCode!==null)break;
    await new Promise(r=>setTimeout(r,100));
   }
   assert.ok(live,'sidecar did not start');
@@ -87,11 +88,81 @@ async function test(mode,browser){
   }
   await page.locator('.sidebar').getByRole('button',{name:/바이럴 쇼츠 자동생성/}).click();
   const production=page.locator('.production-screen');
-  if(mode==='partial')await production.getByRole('checkbox',{name:'한국어 순위 내레이션 추가'}).check();
+  const captionFilter=production.getByRole('checkbox',{name:'무자막영상',exact:true});
+  assert.equal(await captionFilter.isChecked(),true);
+  const languages=production.getByRole('group',{name:'영상 검색 언어'});
+  if(mode==='languages'){
+   const topicType=production.getByLabel('주제 유형');
+   assert.deepEqual(await topicType.locator('option').allTextContents(),[
+    '음식·먹거리 랭킹','K-팝·아이돌·음악 랭킹','쇼핑·꿀템 랭킹','게임·애니·캐릭터 티어리스트','스포츠 랭킹',
+    '동물·귀여움 랭킹','여행·장소 랭킹','지식·충격 사실 랭킹','뷰티·패션·라이프스타일 랭킹','밈·웃음·만족 영상 랭킹','바이럴 스타일',
+   ]);
+   assert.equal(await topicType.inputValue(),'animal');
+   const platformNames=['유튜브','틱톡','샤오홍슈','인스타그램'];
+   const checkboxes=await production.getByRole('checkbox').all();
+   assert.deepEqual(await Promise.all(checkboxes.slice(0,4).map(box=>box.evaluate(input=>input.parentElement.textContent.trim()))),platformNames);
+   assert.equal(await production.getByRole('checkbox',{name:/더우인|타오바오/}).count(),0);
+   for(const name of platformNames){
+    const checkbox=production.getByRole('checkbox',{name,exact:true});
+    assert.equal(await checkbox.isChecked(),name!=='인스타그램');
+   }
+   await production.getByRole('checkbox',{name:'인스타그램',exact:true}).check();
+   const start=production.getByRole('button',{name:'자동생성 시작'});
+   for(const name of ['한국어','영어','중국어']){
+    const box=languages.getByRole('checkbox',{name,exact:true});
+    assert.equal(await box.isChecked(),true);
+    await box.uncheck();
+   }
+   assert.equal(await start.isEnabled(),false);
+   for(const name of ['중국어','영어'])await languages.getByRole('checkbox',{name,exact:true}).check();
+   await production.getByRole('button',{name:'직접 입력',exact:true}).click();
+   await production.getByLabel('직접 입력 주제').fill('무선 청소기');
+   await start.click();
+   await production.getByText(/자막 미감지 원본 0\/4개 · Commons 추가 0개/).waitFor().catch(async error=>{
+    throw new Error(await production.innerText(),{cause:error});
+   });
+   const searches=fs.readFileSync(path.join(temp,'language-searches.jsonl'),'utf8').trim().split('\n').map(JSON.parse);
+   assert.deepEqual(searches.map(([language])=>language),['en','zh','en','zh','en','zh']);
+   for(const [language,rows] of searches){
+    assert.deepEqual(rows.map(([site])=>site),['유튜브','틱톡','샤오홍슈','인스타']);
+    for(const [,query,url] of rows){
+     assert.ok(query.startsWith(language==='en'?'cordless vacuum':'无线吸尘器'),query);
+     assert.ok(decodeURIComponent(url).includes(query),url);
+    }
+   }
+   const projects=(await(await fetch(base+'/api/projects',{headers})).json()).data;
+   const record=projects.find(project=>project.production?.mode==='famous').production;
+   assert.equal(record.clearCaptionsOnly,true);
+   assert.equal(record.rankOptions.blur,'off');
+   assert.deepEqual(record.searchLanguages,['en','zh']);
+   console.log('PASS default caption filter, platform order, AI translation and English/Chinese queries across all four platforms');
+   await production.getByRole('button',{name:'주제 유형',exact:true}).click();
+   await topicType.selectOption('food');
+   await languages.getByRole('checkbox',{name:'한국어',exact:true}).check();
+   const preview=await fetch(base+'/api/settings/bgm/default-food',{headers});
+   assert.equal(preview.ok,true);
+   assert.equal(Buffer.from(await preview.arrayBuffer()).subarray(0,4).toString(),'RIFF');
+   await start.click();
+   const food=production.getByText(/음식·먹거리 랭킹 · 검색 후보/);
+   await food.waitFor();
+   await production.getByText(/자막 미감지 원본 0\/4개 · Commons 추가 0개/).nth(1).waitFor();
+   const added=(await(await fetch(base+'/api/projects',{headers})).json()).data.find(project=>project.production?.category==='food').production;
+   const foodSearches=fs.readFileSync(path.join(temp,'language-searches.jsonl'),'utf8').trim().split('\n').slice(searches.length).map(JSON.parse);
+   assert.deepEqual(foodSearches.slice(0,3).map(([lang,rows])=>[lang,rows[0][1]]),
+    ['ko','en','zh'].map(lang=>[lang,added.theme.queries[lang]]));
+   assert.equal(foodSearches[6][1][0][1],added.theme.queries.ko+' 하이라이트');
+   assert.equal(foodSearches[7][1][0][1],added.theme.queries.en+' highlights');
+   console.log('PASS all topic options, food topic searches in three languages and default music preview');
+   return;
+  }
+  await captionFilter.uncheck();
+  await languages.getByRole('checkbox',{name:'영어',exact:true}).uncheck();
+  await languages.getByRole('checkbox',{name:'중국어',exact:true}).uncheck();
+  if(mode==='partial')await production.getByLabel('TTS 방식').selectOption('local');
   if(mode==='partial')await production.getByLabel('주제 유형').selectOption('funny');
   if(platformCase||mode==='cancel'){
    await production.getByRole('checkbox',{name:'유튜브',exact:true}).uncheck();
-   await production.getByRole('checkbox',{name:'인스타그램',exact:true}).uncheck();
+   await production.getByRole('checkbox',{name:'샤오홍슈',exact:true}).uncheck();
   }
   await production.getByRole('button',{name:'자동생성 시작'}).click();
   const activity=page.getByRole('region',{name:'작업 진행 상태'});
@@ -269,6 +340,8 @@ async function test(mode,browser){
  const {browserRuntime,browserBinary}=await import('../tools/browser-search.mjs');
  const browser=await browserRuntime().chromium.launch({executablePath:browserBinary(),headless:true});
  try{
+  await test('languages',browser);
+  if(process.argv.includes('--languages-only'))return;
   await test('complete',browser);
   await test('partial',browser);
   await test('platform',browser);

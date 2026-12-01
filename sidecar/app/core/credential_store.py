@@ -7,6 +7,7 @@ import tempfile
 
 GEMINI_KEYS = tuple(f"gemini-{slot}" for slot in range(1, 6))
 YOUTUBE_KEY = "youtube"
+TYPECAST_KEY = "typecast"
 CRYPTPROTECT_UI_FORBIDDEN = 0x1
 
 
@@ -51,7 +52,7 @@ class ApiKeyStore:
         return os.name == "nt"
 
     def path(self, name):
-        if name not in (*GEMINI_KEYS, YOUTUBE_KEY):
+        if name not in (*GEMINI_KEYS, YOUTUBE_KEY, TYPECAST_KEY):
             raise ValueError("지원하지 않는 API 키 설정입니다.")
         return self.directory / (name + ".dpapi")
 

@@ -9,6 +9,7 @@ import {browserRuntime,browserBinary,sharedSession} from './tools/browser-search
 const browser=await browserRuntime().chromium.launch({executablePath:browserBinary(),headless:true});
 try{
   const context=await browser.newContext();
+  let youtubeLogin=false,rednoteLogin=false;
   await context.route('**/*',async route=>{
     const url=new URL(route.request().url());
     if(url.hostname==='www.youtube.com'){
@@ -17,14 +18,44 @@ try{
         return route.fulfill({contentType:'text/html',body:headers.cookie?.includes('isom_fixture=on')
           ?'<a href="https://www.youtube.com/watch?v=abcdefghijk">Fixture video</a>':'<p>Sign in</p>'});
       }
+      if(url.pathname==='/signin'){
+        assert.equal(url.searchParams.get('next'),'/');
+        youtubeLogin=true;
+        return route.fulfill({contentType:'text/html',body:'<h1>Sign in</h1>'});
+      }
       return route.fulfill({contentType:'text/html',headers:{'Set-Cookie':'isom_fixture=on; Path=/; Secure'},body:'<button id="avatar-btn">Account</button>'});
     }
     if(url.hostname==='www.tiktok.com'){
+      assert.equal(url.pathname,'/login');
       return route.fulfill({contentType:'text/html',body:'<button data-e2e="profile-icon">Account</button>'});
+    }
+    if(url.hostname==='www.xiaohongshu.com'){
+      assert.equal(url.pathname,'/explore');
+      return route.fulfill({status:302,headers:{Location:'https://www.rednote.com/'}});
+    }
+    if(url.hostname==='www.rednote.com'){
+      if(url.pathname==='/login'){
+        rednoteLogin=true;
+        return route.fulfill({contentType:'text/html',body:'<h1>登录</h1><main><a href="/user/profile/author"><span class="avatar">Article author</span></a></main>'});
+      }
+      return route.fulfill({contentType:'text/html',body:'<aside><a href="/user/profile/self"><span class="avatar">Account</span></a></aside>'});
     }
     return route.abort();
   });
-  await sharedSession(context,event=>process.stdout.write(JSON.stringify(event)+'\\n'));
+  const states=()=>Array.from(context.pages());
+  const simulateLogin=setInterval(()=>{
+    for(const page of states()){
+      const url=new URL(page.url());
+      if(youtubeLogin&&url.hostname==='www.youtube.com'&&url.pathname==='/signin'){
+        youtubeLogin=false;void page.goto('https://www.youtube.com/').catch(()=>{});
+      }
+      if(rednoteLogin&&url.hostname==='www.rednote.com'&&url.pathname==='/login'){
+        rednoteLogin=false;void page.goto('https://www.rednote.com/').catch(()=>{});
+      }
+    }
+  },1200);
+  try{await sharedSession(context,event=>process.stdout.write(JSON.stringify(event)+'\\n'));}
+  finally{clearInterval(simulateLogin);}
 }finally{await browser.close()}
 `;
 
@@ -50,10 +81,13 @@ try{
   }
   try{
     await Promise.race([ready,exit.then(()=>{throw Error('Browser session ended before ready')})]);
-    await command({action:'login',platform:'유튜브'});
+    assert.equal((await command({action:'check',platform:'유튜브'})).event.state,'signed_out');
+    assert.equal((await command({action:'login',platform:'유튜브'})).event.state,'check');
     await command({action:'login',platform:'틱톡'});
-    await new Promise(resolve=>setTimeout(resolve,400));
+    assert.equal((await command({action:'login',platform:'샤오홍슈'})).event.state,'check');
+    await new Promise(resolve=>setTimeout(resolve,1400));
     assert.equal((await command({action:'platforms'})).event.states['유튜브'],'connected');
+    assert.equal((await command({action:'check',platform:'샤오홍슈'})).event.state,'connected');
     const query={sites:[{platform:'유튜브',query:'fixture',searchUrl:'https://www.youtube.com/results?search_query=fixture'}]};
     for(let i=0;i<2;i++){
       const result=await command(query);

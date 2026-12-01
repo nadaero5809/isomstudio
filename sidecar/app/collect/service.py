@@ -39,9 +39,9 @@ class Collector:
             if count is not None:row["count"]=count
             c.execute("UPDATE board_sessions SET state_json=?,updated_at=? WHERE id=?",(json.dumps(rows,ensure_ascii=False),timestamp,sid))
         self.bus.emit("activity",{})
-    def start(self,pid,body):
+    def start(self,pid,body,*,query_language=None):
         p=self.project(pid)
-        q,rows=plan(body.get("queries") or body.get("query") or p["title"],body.get("sources",[]))
+        q,rows=plan(body.get("queries") or body.get("query") or p["title"],body.get("sources",[]),query_language=query_language)
         if body.get("browser"):
             for row in rows:
                 if not (body.get("officialYouTube") and row["platform"]=="유튜브" and row["mode"]=="api"):

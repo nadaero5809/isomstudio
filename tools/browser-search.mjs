@@ -68,8 +68,101 @@ export function browserRuntime(){
   return req(req.resolve('playwright-core',{paths:[process.env.ISOM_PLAYWRIGHT_DIR,path.join(root,'sidecar/vendor/browser'),root,primary].filter(Boolean)}));
 }
 export function browserBinary(){
-  return [process.env.ISOM_BROWSER_EXE,...[process.env.PROGRAMFILES,process.env['PROGRAMFILES(X86)'],process.env.LOCALAPPDATA]
-    .filter(Boolean).flatMap(base=>['Google/Chrome/Application/chrome.exe','Microsoft/Edge/Application/msedge.exe'].map(rel=>path.join(base,rel)))].find(exe=>exe&&fs.existsSync(exe));
+  const override=process.env.ISOM_BROWSER_EXE;
+  const chromeName=process.platform==='win32'?/^chrome\.exe$/i:/^(?:chrome|google-chrome(?:-stable)?|Google Chrome)$/;
+  const installed=process.platform==='win32'
+    ? [process.env.PROGRAMFILES,process.env['PROGRAMFILES(X86)'],process.env.LOCALAPPDATA]
+        .filter(Boolean).map(base=>path.join(base,'Google/Chrome/Application/chrome.exe'))
+    : process.platform==='darwin'?['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome']
+      : ['/opt/google/chrome/chrome','/usr/bin/google-chrome-stable','/usr/bin/google-chrome'];
+  return [override,...installed].find(exe=>exe&&chromeName.test(path.basename(exe))&&fs.existsSync(exe));
+}
+
+const ITEMSCOUT='https://itemscout.io';
+
+async function openItemscout(page){
+  const response=await page.goto(ITEMSCOUT+'/keyword',{waitUntil:'domcontentloaded',timeout:12000});
+  if(!response?.ok()||new URL(page.url()).origin!==ITEMSCOUT)throw Error('itemscout_unavailable');
+}
+
+export async function collectItemscoutTrends(page){
+  await openItemscout(page);
+  async function collect(heading){
+    const panel=page.getByRole('heading',{name:heading,exact:true}).locator('xpath=../..');
+    const table=panel.locator('table');
+    await table.locator('tbody tr').first().locator('td').nth(1).waitFor({timeout:12000});
+    const date=(await panel.innerText()).match(/\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/)?.[0];
+    const rows=await table.evaluate(element=>{
+      const columns=[...element.tHead.rows[0].cells].map(cell=>cell.textContent.trim());
+      return [...element.tBodies[0].rows].slice(0,10).map(row=>{
+        const read=title=>row.cells[columns.indexOf(title)]?.textContent.trim()||'';
+        const competition=read('경쟁강도');
+        return {rank:Number(read('순위')),keyword:read('키워드'),category:read('대표 카테고리'),
+          searches:read('검색수'),products:read('상품수'),
+          competition:Number(competition.replaceAll(',',''))===Number.MAX_SAFE_INTEGER?'':competition};
+      });
+    });
+    if(!date||!rows.length||rows.some((row,index)=>row.rank!==index+1||!row.keyword||row.keyword.length>120)){
+      throw Error('itemscout_unavailable');
+    }
+    return {date,rows};
+  }
+  const [daily,weekly]=await Promise.all([collect('일간 트렌드 키워드'),collect('주간 트렌드 키워드')]);
+  return {daily,weekly};
+}
+
+async function searchItemscout(page,keyword,previousKeyword){
+  await page.bringToFront();
+  const current=new URL(page.url());
+  if(keyword===previousKeyword&&current.origin===ITEMSCOUT&&current.pathname==='/signin')return {state:'login'};
+  await openItemscout(page);
+  const daily=page.getByRole('heading',{name:'일간 트렌드 키워드',exact:true}).locator('xpath=../..');
+  await daily.locator('tbody tr').first().locator('td').nth(1).waitFor({timeout:12000});
+  const input=page.getByPlaceholder('검색어를 입력해주세요',{exact:true});
+  await input.fill(keyword,{timeout:10000});
+  await page.getByRole('button',{name:'검색',exact:true}).first().click({timeout:8000});
+  await page.waitForURL(url=>url.origin===ITEMSCOUT&&/^\/(?:signin(?:\/|$)|keyword\/\d+(?:\/|$))/.test(url.pathname),
+    {waitUntil:'domcontentloaded',timeout:12000});
+  const url=new URL(page.url());
+  if(url.origin!==ITEMSCOUT)throw Error('itemscout_search_failed');
+  return {state:/^\/keyword\/\d+(?:\/|$)/.test(url.pathname)?'opened':'login'};
+}
+
+export async function collectDatalabRanks(page,{category,period}){
+  const url='https://datalab.naver.com/';
+  const cards='.home_section.active .keyword_rank';
+  const response=await page.goto(url,{waitUntil:'domcontentloaded',timeout:10000});
+  if(!response?.ok()||new URL(page.url()).origin!==new URL(url).origin)throw Error('datalab_unavailable');
+
+  async function choose(scope,attribute,value){
+    const field=page.locator(scope);
+    const option=field.locator(`a.option[${attribute}="${value}"]`);
+    const caption=(await option.textContent({timeout:4000}))?.trim();
+    if(!caption)throw Error('datalab_unavailable');
+    if((await field.locator('.select_btn').innerText()).trim()===caption)return;
+    const previous=await page.locator(cards).last().locator('.rank_list').elementHandle({timeout:4000});
+    const previousText=await previous.textContent();
+    try{
+      await field.locator('.select_btn').click({timeout:4000});
+      await option.click({timeout:4000});
+      await page.waitForFunction(({cards,previous,previousText})=>{
+        const current=[...document.querySelectorAll(cards)].at(-1)?.querySelector('.rank_list');
+        return current&&(current!==previous||current.textContent!==previousText)&&current.querySelectorAll('li').length===10;
+      },{cards,previous,previousText},{timeout:7000});
+      if((await field.locator('.select_btn').innerText()).trim()!==caption)throw Error('datalab_unavailable');
+    }finally{await previous.dispose();}
+  }
+
+  if(!/^\d{8}$/.test(category)||!['date','week','month'].includes(period))throw Error('datalab_unavailable');
+  await choose('.main_tab_opt .select.depth','data-cid',category);
+  await choose('.main_tab_opt .select.period','data-time-dimension',period);
+  return page.locator(cards).last().evaluate(node=>({
+    date: node.querySelector('.title_cell')?.textContent?.replace(/\s+/g,' ').trim(),
+    rows: [...node.querySelectorAll('.rank_list li')].map(row=>({
+      rank: Number(row.querySelector('.num')?.textContent),
+      keyword: row.querySelector('.title')?.textContent?.trim(),
+    })),
+  }),undefined,{timeout:4000});
 }
 
 export async function saveUserDownload(page,url,target,timeout=90000){
@@ -175,33 +268,67 @@ export async function referenceProduct(page,url){
 export async function referenceTitle(page,url){return (await referenceProduct(page,url)).title??null;}
 
 const LOGIN={
-  '유튜브':['https://www.youtube.com/','youtube.com','.//button[@id="avatar-btn"]'],
-  '틱톡':['https://www.tiktok.com/','tiktok.com','[data-e2e="profile-icon"],[data-e2e="profile-avatar"]'],
-  '인스타':['https://www.instagram.com/','instagram.com','a[href="/accounts/edit/"],[aria-label="Profile picture"]'],
-  '샤오홍슈':['https://www.xiaohongshu.com/','xiaohongshu.com','a[href*="/user/profile/"] [class*="avatar"]'],
-  '더우인':['https://www.douyin.com/','douyin.com','[data-e2e="user-avatar"]'],
-  '타오바오':['https://www.taobao.com/','taobao.com','.site-nav-user a.site-nav-login-info-nick']
+  '유튜브':{home:'https://www.youtube.com/',domains:['youtube.com'],entry:'https://www.youtube.com/signin?next=%2F',
+    profile:'button#avatar-btn',signIn:'a[href^="https://accounts.google.com/ServiceLogin"],a[href^="/signin"]'},
+  '틱톡':{home:'https://www.tiktok.com/',domains:['tiktok.com'],entry:'https://www.tiktok.com/login',
+    profile:'[data-e2e="profile-icon"],[data-e2e="profile-avatar"]',signIn:'[data-e2e="top-login-button"],#header-login-button'},
+  '샤오홍슈':{home:'https://www.xiaohongshu.com/explore',domains:['xiaohongshu.com','rednote.com'],
+    profile:':is(aside,nav,header,.side-bar,.sidebar) a[href*="/user/profile/"] [class*="avatar"]',
+    signIn:'#login-btn,.xhs-sidebar-login-link'},
+  '인스타':{home:'https://www.instagram.com/',domains:['instagram.com'],profile:'a[href="/accounts/edit/"],[aria-label="Profile picture"]'},
+  '더우인':{home:'https://www.douyin.com/',domains:['douyin.com'],profile:'[data-e2e="user-avatar"]'},
+  '타오바오':{home:'https://www.taobao.com/',domains:['taobao.com'],profile:'.site-nav-user a.site-nav-login-info-nick'}
 };
+const loginRoute=/\/[^/]*(?:login|signin|passport|challenge|checkpoint)[^/]*(?:\/|$)/i;
+const onDomain=(host,domains)=>domains.some(domain=>host===domain||host.endsWith('.'+domain));
 
 export async function sharedSession(context,send){
   const commands=createInterface({input:process.stdin});
   const tabs=new Map(), logins=new Map(), opened=new Set(), cancelled=new Set();
   const fresh=async()=>context.newPage();
+  let itemscoutPage,itemscoutKeyword,itemscoutBusy=false;
   const loginState=async name=>{
     const page=logins.get(name);
-    if(!page||page.isClosed())return opened.has(name)?'check':'signed_out';
+    if(!page||page.isClosed())return opened.has(name)?'closed':'signed_out';
     const current=new URL(page.url());
     if(current.protocol==='about:')return 'checking';
-    if(/login|passport|signin|challenge|checkpoint/i.test(current.hostname+current.pathname))return 'check';
-    const [,domain,signal]=LOGIN[name];
-    if(current.hostname!==domain&&!current.hostname.endsWith('.'+domain))return 'unknown';
-    const observed=await page.locator(signal.startsWith('.//')?'xpath='+signal:signal).first().isVisible().catch(()=>false);
-    return observed?'connected':'unknown';
+    const {domains,profile,signIn}=LOGIN[name];
+    if(name==='유튜브'&&current.hostname==='accounts.google.com')return 'check';
+    if(!onDomain(current.hostname,domains))return 'unknown';
+    if(await page.locator(profile).filter({visible:true}).first().isVisible().catch(()=>false))return 'connected';
+    if(loginRoute.test(current.pathname)||/^(?:login|passport)\./i.test(current.hostname))return 'check';
+    if(signIn&&await page.locator(signIn).filter({visible:true}).first().isVisible().catch(()=>false))return 'check';
+    return 'unknown';
   };
+  async function openLogin(name,page){
+    const site=LOGIN[name];
+    await page.goto(site.entry||site.home,{waitUntil:'domcontentloaded',timeout:12000});
+    if(name!=='샤오홍슈'||await loginState(name)==='connected')return;
+    const current=new URL(page.url());
+    if(onDomain(current.hostname,['rednote.com'])&&!loginRoute.test(current.pathname)){
+      await page.goto('https://www.rednote.com/login',{waitUntil:'domcontentloaded',timeout:10000});
+    }else if(onDomain(current.hostname,['xiaohongshu.com'])&&!loginRoute.test(current.pathname)){
+      const label=/^(?:登录|登錄|로그인)$/;
+      const action=page.locator(site.signIn).or(page.getByRole('button',{name:label})).or(page.getByRole('link',{name:label}))
+        .filter({visible:true}).first();
+      await action.click({timeout:4500}).catch(()=>{});
+    }
+  }
   async function command(input){
     const {id}=input;
     const finish=value=>send({id,done:true,...value});
     const name=input.platform;
+    if(input.action==='itemscout-search'){
+      if(itemscoutBusy)return finish({error:'itemscout_search_failed'});
+      itemscoutBusy=true;
+      try{
+        if(!itemscoutPage||itemscoutPage.isClosed())itemscoutPage=await fresh();
+        const result=await searchItemscout(itemscoutPage,input.keyword,itemscoutKeyword);
+        itemscoutKeyword=input.keyword;
+        return finish(result);
+      }catch{return finish({error:'itemscout_search_failed'});}
+      finally{itemscoutBusy=false;}
+    }
     if(input.action==='stop'){
       cancelled.add(input.target);
       if(cancelled.size>128)cancelled.delete(cancelled.values().next().value);
@@ -211,14 +338,12 @@ export async function sharedSession(context,send){
     if(input.action==='platforms'){
       return finish({states:Object.fromEntries(await Promise.all(Object.keys(LOGIN).map(async name=>[name,await loginState(name)])))});
     }
-    if(input.action==='login'||input.action==='logout'){
+    if(['login','logout','check'].includes(input.action)){
       if(!Object.hasOwn(LOGIN,name))return finish({error:'worker_failed'});
       if(input.action==='logout'){
-        const [,domain]=LOGIN[name];
-        const domains=name==='유튜브'?[domain,'google.com']:name==='타오바오'?[domain,'tmall.com']: [domain];
-        const matches=host=>domains.some(value=>host===value||host.endsWith('.'+value));
+        const domains=[...LOGIN[name].domains,...(name==='유튜브'?['google.com']:name==='타오바오'?['tmall.com']:[])];
         for(const page of context.pages()){
-          if(!matches(new URL(page.url()).hostname))continue;
+          if(!onDomain(new URL(page.url()).hostname,domains))continue;
           await page.evaluate(()=>{localStorage.clear();sessionStorage.clear();}).catch(()=>{});
           await page.close().catch(()=>{});
         }
@@ -229,13 +354,21 @@ export async function sharedSession(context,send){
         return finish({state:'signed_out'});
       }
       let page=logins.get(name);
-      if(!page||page.isClosed()){
-        page=await fresh();
-        logins.set(name,page);opened.add(name);
-        void page.goto(LOGIN[name][0],{waitUntil:'commit',timeout:15000}).catch(()=>{});
-      }
-      await page.bringToFront();
-      return finish({state:await loginState(name)});
+      const checking=input.action==='check';
+      if(checking&&!opened.has(name))return finish({state:'signed_out'});
+      try{
+        if(!page||page.isClosed()){
+          page=await fresh();
+          logins.set(name,page);opened.add(name);
+          await page.bringToFront();
+          if(checking)await page.goto(LOGIN[name].home,{waitUntil:'domcontentloaded',timeout:12000});
+          else await openLogin(name,page);
+        }else if(!checking){
+          await page.bringToFront();
+          if(await loginState(name)==='unknown')await openLogin(name,page);
+        }
+        return finish({state:await loginState(name)});
+      }catch{return finish({error:'login_open_failed'});}
     }
     if(input.sites){
       const pages=[];
@@ -283,20 +416,20 @@ async function main(){
   let context,stopping=false;
   // A flowing stdin drops the first command while Chromium is still starting.
   if(!input.shared)process.stdin.resume();
-  process.stdin.on('end',()=>{if(input.reference||input.download||input.diagnose||input.shared)return;stopping=true;if(context)void context.close();});
+  process.stdin.on('end',()=>{if(input.reference||input.download||input.diagnose||input.datalab||input.itemscoutTrends||input.shared)return;stopping=true;if(context)void context.close();});
   const send=value=>process.stdout.write(JSON.stringify(value)+'\n');
   try{
     const executablePath=browserBinary();
-    if(!executablePath){send({error:'browser_missing'});return;}
+    if(!executablePath){send({error:'chrome_missing'});return;}
     let chromium;
     try{chromium=browserRuntime().chromium;}catch{send({error:'playwright_missing'});return;}
     try{
       context=await chromium.launchPersistentContext(input.profile,{
         executablePath,
         chromiumSandbox:true,
-        headless:!!input.diagnose,
+        headless:!!(input.diagnose||input.datalab||input.itemscoutTrends),
         acceptDownloads:!!input.download||!!input.shared,
-        timeout:input.diagnose?10000:20000
+        timeout:input.diagnose||input.datalab||input.itemscoutTrends?10000:20000
       });
     }catch(error){
       const locked=/SingletonLock|ProcessSingleton|profile.*(?:in use|is locked)|existing browser session/i.test(String(error));
@@ -308,6 +441,16 @@ async function main(){
     if(input.diagnose){
       await first.goto('data:text/html,<title>Isom Studio</title>',{timeout:3000});
       send({ready:(await first.title())==='Isom Studio'});
+      return;
+    }
+    if(input.datalab){
+      try{send(await collectDatalabRanks(first,input.datalab));}
+      catch{send({error:'datalab_unavailable'});}
+      return;
+    }
+    if(input.itemscoutTrends){
+      try{send(await collectItemscoutTrends(first));}
+      catch{send({error:'itemscout_unavailable'});}
       return;
     }
     if(input.download){

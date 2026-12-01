@@ -96,6 +96,20 @@ button:disabled{opacity:.42;cursor:not-allowed}button:focus-visible,input:focus-
 .production-row{border:1px solid var(--line2);border-radius:10px;padding:12px}.production-row p,.production-screen p{margin:0}.production-row details p{white-space:pre-line}.production-row a{color:var(--orange-tx)}
 
 .famous-video-preview{height:min(480px,56vh);max-width:100%;align-self:flex-start;background:#0b0f17;border-radius:8px}
+.music-choice{display:grid;gap:3px;min-width:0;max-width:100%}
+.music-choice select{width:min(260px,100%);text-overflow:ellipsis}
+.music-volume{display:grid;gap:3px}
+.music-volume input{width:100%;max-width:200px}
+.music-preview{display:grid;gap:3px;max-width:100%;align-self:flex-start}
+.music-preview .btn{justify-self:start}
+.music-preview audio{display:block;width:min(540px,100%);height:34px}
+.itemscout-table-wrap{overflow-x:auto}
+.itemscout-table{width:100%;border-collapse:collapse;font-size:12px;text-align:left}
+.itemscout-table th,.itemscout-table td{padding:9px 8px;border-bottom:1px solid var(--line-soft);white-space:nowrap}
+.itemscout-table thead th{color:var(--tx3)}
+.with-music-preview .music-preview:has(audio){width:100%;flex-basis:100%;grid-column:1/-1}
+.tts-controls .music-preview:has(audio){width:min(540px,100%);align-self:auto}
+@media(min-width:901px){.music-fields.with-music-preview{display:grid;grid-template-columns:minmax(0,240px) minmax(0,200px) minmax(0,210px);align-items:start}}
 
 .sidebar .side-menu{flex:1;min-height:0;overflow-y:auto;scrollbar-width:thin}
 .activity-panel,.activity-toggle{
@@ -144,7 +158,10 @@ button:disabled{opacity:.42;cursor:not-allowed}button:focus-visible,input:focus-
 .settings-extra{padding:12px;margin-block:8px}
 .settings-extra h3,.publication-schedule h3{margin:0;font-size:14px}
 .platform-settings{display:grid;gap:8px}
-.platform-setting{min-height:32px;padding:4px 8px;border-bottom:1px solid var(--line)}
+.platform-settings>p{margin:0 0 4px}
+.platform-setting{display:grid;gap:5px;padding:9px 10px;border:1px solid var(--line);border-radius:8px}
+.platform-setting .tag{white-space:nowrap}
+.platform-setting button{white-space:nowrap}
 .platform-setting.highlighted,.selected-result{border-color:var(--orange)}
 .activity-panel{max-height:min(42vh,390px);padding:9px 2px;border:0;border-top:1px solid var(--line2);border-radius:0;box-shadow:none;margin:0;background:transparent}
 .activity-log{max-height:22vh}

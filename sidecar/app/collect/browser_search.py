@@ -24,15 +24,15 @@ STATES={"network":"사이트에 연결하지 못했습니다. 이 PC의 네트�
         "opening":"플랫폼 검색 페이지 이동 요청","reading":"화면에 표시되는 결과를 확인 중입니다.",
         "login_timeout":"로그인 또는 검색 화면 복귀를 기다리다 시간이 지났습니다.",
         "closed":"검색 탭이 닫혔습니다.","empty":"대기 시간 안에 검색 결과 링크를 찾지 못했습니다.",
-        "failed":"검색 브라우저를 열거나 결과를 읽지 못했습니다. Chrome 또는 Edge 설치 상태를 확인하세요.",
+        "failed":"검색 브라우저를 열거나 결과를 읽지 못했습니다. Google Chrome 설치 상태를 확인하세요.",
         "interrupted":"검색을 종료했습니다."}
 RUNTIME_ERRORS={
     "node_missing":"검색용 Node 실행 파일을 찾지 못했습니다. 포터블 실행본 또는 Node 설치를 확인하세요.",
     "node_start":"검색용 Node를 실행하지 못했습니다. 실행 파일과 권한을 확인하세요.",
     "playwright_missing":"검색용 Playwright를 불러오지 못했습니다. 포터블 구성 또는 의존성 설치를 확인하세요.",
-    "browser_missing":"Chrome 또는 Edge 실행 파일을 찾지 못했습니다.",
+    "chrome_missing":"Google Chrome 실행 파일을 찾지 못했습니다. Chrome을 설치한 뒤 다시 시도하세요.",
     "profile_busy":"검색 전용 프로필이 사용 중입니다. 다른 Isom Studio 검색 창을 닫고 재시도하세요.",
-    "browser_start":"보안 격리를 켠 검색 브라우저를 시작하지 못했습니다. 설정에서 검색 브라우저를 점검하거나 사이트를 직접 여세요.",
+    "browser_start":"검색용 Google Chrome을 시작하지 못했습니다. 설정에서 검색 브라우저를 확인하세요.",
     "browser_timeout":"검색 브라우저 점검 시간이 초과됐습니다.",
     "worker_failed":"검색 워커가 응답을 보내지 못했습니다. 설정에서 검색 브라우저를 점검하세요.",
     "reference_redirect":"원본 링크가 지원되는 상세 페이지로 이동하지 않았습니다.",
@@ -40,6 +40,11 @@ RUNTIME_ERRORS={
     "reference_login":"열린 브라우저에서 로그인 또는 접근 확인을 완료해 주세요.",
     "reference_title":"원본 화면에서 상품명을 확인하지 못했습니다.",
     "reference_closed":"원본 탭이 닫혔습니다.",
+    "datalab_unavailable":"네이버 데이터랩에서 선택한 분야와 기간의 순위를 읽지 못했습니다.",
+    "itemscout_unavailable":"아이템스카우트 공개 트렌드를 읽지 못했습니다.",
+    "itemscout_search_failed":"아이템스카우트 검색을 완료하지 못했습니다. 열린 검색 창을 확인하세요.",
+    "login_open_failed":"플랫폼 페이지를 열지 못했습니다. 검색 브라우저에서 페이지를 확인하거나 다시 시도하세요.",
+    "chrome_open_failed":"Google Chrome을 열지 못했습니다. Chrome을 실행할 수 있는지 확인하세요.",
     "download_closed":"원본 탭이 닫혔습니다. 다시 시도하거나 내 파일을 연결하세요.",
     "download_format":"지원되는 영상 형식이 아닙니다.",
     "download_timeout":"원본 사이트의 다운로드 동작을 확인하지 못했습니다. 파일을 직접 연결할 수 있습니다.",
@@ -150,25 +155,44 @@ class BrowserSearch:
 
     def platforms(self):
         with self.session_lock:
-            if not self.session:return {name:"signed_out" for name in SITES}
-        return next(self._messages({"action":"platforms"},25))["states"]
+            session=self.session
+        states=next(self._messages({"action":"platforms"},25))["states"] if session else {name:"signed_out" for name in SITES}
+        return {**states,"유튜브":"external"}
 
     def platform_action(self,name,action):
-        if name not in SITES or action not in ("login","logout"):
+        if name not in SITES or action not in ("login","logout","check"):
             raise ValueError("지원하는 플랫폼과 연결 동작을 선택하세요.")
+        if name=="유튜브":
+            if action=="logout":raise ValueError("유튜브 계정은 Chrome의 프로필 메뉴에서 로그아웃하세요.")
+            self._open_youtube_chrome(action)
+            return {"state":"external"}
         with self.lock:
             if action=="logout" and self.active:
                 raise ValueError("검색이 끝난 뒤 플랫폼에서 로그아웃하세요.")
         return next(self._messages({"action":action,"platform":name},25))
 
-    def start(self,pid,body):
+    def _open_youtube_chrome(self,action):
+        url="https://www.youtube.com/signin?next=%2F" if action=="login" else "https://www.youtube.com/"
+        override=os.environ.get("ISOM_BROWSER_EXE")
+        folders=(os.environ.get(key) for key in ("PROGRAMFILES","PROGRAMFILES(X86)","LOCALAPPDATA"))
+        candidates=[Path(override)] if override else []
+        candidates.extend(Path(folder)/"Google/Chrome/Application/chrome.exe" for folder in folders if folder)
+        chrome=next((file for file in candidates if file.name.lower()=="chrome.exe" and file.is_file()),None)
+        if chrome is None:raise BrowserFailure("chrome_missing")
+        try:
+            # Open Chrome with its normal profile and let the user complete Google's sign-in.
+            subprocess.Popen([str(chrome.resolve()),"--new-window",url],cwd=self.root,
+                             stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        except OSError:raise BrowserFailure("chrome_open_failed") from None
+
+    def start(self,pid,body,*,query_language=None):
         sources=body.get("sources")
         if not isinstance(sources,list) or not sources or any(p not in SITES for p in sources):
             raise ValueError("검색할 사이트를 선택하세요.")
         with self.lock:
             if self.active:
                 raise ValueError("검색 브라우저가 사용 중입니다. 진행 중인 검색을 마치거나 종료하세요.")
-            session=self.collector.start(pid,{**body,"browser":True,"force":True})
+            session=self.collector.start(pid,{**body,"browser":True,"force":True},query_language=query_language)
             browser_sites=[row for row in session["sources"] if row["mode"]=="browser"]
             if browser_sites:self._begin(session,browser_sites)
             return session
@@ -241,22 +265,37 @@ class BrowserSearch:
         except OSError:
             raise BrowserFailure("node_start") from None
 
+    def _isolated_request(self,args,timeout):
+        with tempfile.TemporaryDirectory(prefix="isom-browser-check-") as folder:
+            with self._launch(args,Path(folder)) as worker:
+                try:out,_=worker.communicate(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    worker.kill();worker.communicate()
+                    raise BrowserFailure("browser_timeout") from None
+                result=json.loads(out) if out else {}
+                if result.get("error"):raise BrowserFailure(result["error"])
+                return result
+
     def diagnose(self):
         try:
-            with tempfile.TemporaryDirectory(prefix="isom-browser-check-") as folder:
-                with self._launch({"diagnose":True},Path(folder)) as worker:
-                    try:out,_=worker.communicate(timeout=17)
-                    except subprocess.TimeoutExpired:
-                        worker.kill();worker.communicate()
-                        raise BrowserFailure("browser_timeout") from None
-                    result=json.loads(out) if out else {}
-                    if result.get("error"):raise BrowserFailure(result["error"])
-                    if result.get("ready") is not True:raise BrowserFailure("worker_failed")
-            return {"ready":True,"code":"ready","message":"Node · Playwright · Chrome/Edge · 테스트 페이지 정상"}
+            result=self._isolated_request({"diagnose":True},17)
+            if result.get("ready") is not True:raise BrowserFailure("worker_failed")
+            return {"ready":True,"code":"ready","message":"Node · Playwright · Google Chrome · 테스트 페이지 정상"}
         except BrowserFailure as exc:
             return {"ready":False,"code":exc.code,"message":str(exc)}
         except (OSError,ValueError):
             return {"ready":False,"code":"worker_failed","message":RUNTIME_ERRORS["worker_failed"]}
+
+    def datalab_rank(self,category,period):
+        return self._isolated_request({"datalab":{"category":category,"period":period}},40)
+
+    def itemscout_trends(self):
+        return self._isolated_request({"itemscoutTrends":True},38)
+
+    def itemscout_search(self,keyword):
+        if not isinstance(keyword,str) or not 0<len(keyword.strip())<=100 or any(ord(char)<32 for char in keyword):
+            raise ValueError("아이템스카우트에 검색할 키워드를 100자 이내로 입력하세요.")
+        return next(self._messages({"action":"itemscout-search","keyword":keyword.strip()},45))
 
     def reference(self,value):
         parsed,host=parsed_url(value)

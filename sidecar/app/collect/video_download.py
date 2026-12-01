@@ -5,11 +5,15 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
+from .providers import ProviderError
 from .public_search import normalize_link
+from .seller_pages import parse_product
 
 MAX_BYTES = 250 * 1024**2
-SUPPORTED = {"유튜브", "틱톡", "인스타"}
+EXTRACTOR_PLATFORMS = {"유튜브", "틱톡", "인스타", "더우인", "샤오홍슈"}
+SUPPORTED = EXTRACTOR_PLATFORMS | {"타오바오"}
 CONTAINERS = {".mp4", ".webm", ".mkv", ".mov"}
 
 
@@ -42,7 +46,7 @@ def status(root):
 
 def failure(output):
     error = output.lower()
-    if any(word in error for word in ("sign in", "log in", "login required", "private video", "captcha")):
+    if any(word in error for word in ("sign in", "log in", "login required", "requiring login", "login cookies", "fresh cookies", "private video", "captcha")):
         return DownloadError("login", "로그인 또는 사이트 확인이 필요한 원본")
     if any(word in error for word in ("drm", "http error 403", "http error 429", "geo-restricted", "not available in your country")):
         return DownloadError("blocked", "플랫폼이 이 원본의 접근을 제한했습니다")
@@ -59,7 +63,7 @@ def failure(output):
 
 def download(root, ffmpeg, item, directory, cancelled=lambda: False):
     platform = item["platform"]
-    link = normalize_link(platform, item["url"]) if platform in SUPPORTED else None
+    link = normalize_link(platform, item["url"]) if platform in EXTRACTOR_PLATFORMS else None
     if not link:
         raise DownloadError("unsupported", "자동으로 받을 수 있는 상세 영상 링크가 아닙니다")
     binary = tool(root, "yt-dlp", "ISOM_YTDLP")
@@ -113,6 +117,36 @@ def download(root, ffmpeg, item, directory, cancelled=lambda: False):
     if not 0 < files[0].stat().st_size <= MAX_BYTES:
         raise DownloadError("size", "영상 파일이 비어 있거나 250MB 한도를 초과합니다")
     return files[0]
+
+def download_taobao(item, directory, transport, cancelled):
+    link=normalize_link("타오바오",item["url"])
+    if not link:
+        raise DownloadError("unsupported","타오바오 상품 상세 링크가 필요합니다")
+
+    def check_cancelled(*_progress):
+        if cancelled():
+            raise DownloadError("cancelled","원본 받기가 취소됐습니다")
+
+    check_cancelled()
+    try:
+        html=transport.fetch_page(link[0])
+        check_cancelled()
+        candidates=parse_product(html,link[0])["candidates"]
+        if not candidates:
+            raise DownloadError("unavailable","상품 상세에서 공개 영상 파일을 찾지 못했습니다")
+        metadata=candidates[0]["metadata"]
+        address=metadata["mediaUrl"]
+        output=directory/("source"+Path(urlsplit(address).path).suffix.lower())
+        transport.download(address,"타오바오",output,check_cancelled)
+        check_cancelled()
+        return output,{"sellerVideo":True,"captureMode":metadata["captureMode"],"evidence":metadata["evidence"]}
+    except ProviderError as exc:
+        code="blocked" if exc.state=="blocked" else "unavailable"
+        raise DownloadError(code,str(exc)) from None
+    except DownloadError:
+        raise
+    except (OSError,ValueError):
+        raise DownloadError("unavailable","타오바오 상품 상세 또는 영상 파일을 확인하지 못했습니다") from None
 
 
 def size(path):

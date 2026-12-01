@@ -10,6 +10,7 @@ from email.message import Message
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from PIL import Image
+sys.path.insert(0,str(Path(__file__).resolve().parent))
 from api_key_fixture import use_test_dpapi_if_requested
 os.environ["ISOM_CREDENTIALS_DIR"]=str(Path(os.environ["ISOM_DATA_DIR"])/"fixture-api-keys")
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"sidecar"/"app"))
@@ -197,7 +198,9 @@ if os.environ.get("ISOM_FIXTURE_BROWSER"):
     main.BROWSER_SEARCH.worker=Path(__file__).with_name("search-worker-fixture.mjs")
     main.text_provider.KEYS[1]="fixture-key"
     original_gemini=main.text_provider.gemini
-    def shopping_fixture(prompt,slot,images=(),youtube_url=None):
+    def shopping_fixture(prompt,slot,images=(),youtube_url=None,*,quick=False):
+        if quick and os.environ.get("ISOM_FIXTURE_FAMOUS")=="languages":
+            return original_gemini(prompt,slot,quick=True)
         if 'Return {"ok":true}.' in prompt and os.environ.get("ISOM_FIXTURE_FAMOUS"):
             return original_gemini(prompt,slot)
         if images:
@@ -221,6 +224,7 @@ if os.environ.get("ISOM_FIXTURE_BROWSER"):
     main.youtube_publish.upload=upload_fixture
 
 if os.environ.get("ISOM_FIXTURE_FAMOUS"):
+    famous_fixture=os.environ["ISOM_FIXTURE_FAMOUS"]
     def gemini_fixture(route,key,body=None,**options):
         if route=="models?pageSize=1":
             assert key in ("fixture-key","fixture-quota-key")
@@ -237,6 +241,10 @@ if os.environ.get("ISOM_FIXTURE_FAMOUS"):
             return {"models":[{"name":"models/"+name,"supportedGenerationMethods":["generateContent"]}
                               for name in ("gemini-3.5-flash-lite",model)]}
         assert route=="models/"+model+":generateContent" and body
+        if famous_fixture=="languages":
+            assert '"무선 청소기"' in body["contents"][0]["parts"][0]["text"]
+            return {"modelVersion":model,"candidates":[{"content":{"parts":[
+                {"text":'{"ko":"무선 청소기","en":"cordless vacuum","zh":"无线吸尘器"}'}]}}]}
         return {"modelVersion":model,"candidates":[{"content":{"parts":[{"text":'{"ok":true}'}]}}]}
     main.text_provider.gemini_json=gemini_fixture
     os.environ.pop("ISOM_YOUTUBE_API_KEY",None)
@@ -285,8 +293,8 @@ if os.environ.get("ISOM_FIXTURE_FAMOUS"):
         raise main.video_download.DownloadError("unavailable","테스트 공개 후보")
     main.video_download.download=platform_download_fixture
     if os.environ["ISOM_FIXTURE_FAMOUS"] in ("platform","cancel","resume"):
-        def platform_search_fixture(pid,body):
-            session=main.COLLECTOR.start(pid,{**body,"browser":True,"force":True})
+        def platform_search_fixture(pid,body,*,query_language=None):
+            session=main.COLLECTOR.start(pid,{**body,"browser":True,"force":True},query_language=query_language)
             titles=["1 삭제된 원본","2 세로 원본","3 가로 원본","4 세로 원본","5 세로 원본","6 세로 원본"]
             for index,title in enumerate(titles):
                 media_id="741234567890123456"+str(index)
@@ -296,5 +304,20 @@ if os.environ.get("ISOM_FIXTURE_FAMOUS"):
             return session
         main.BROWSER_SEARCH.start=platform_search_fixture
         main.commons_video.search=lambda query: []
+    if famous_fixture=="languages":
+        import json
+        os.environ["ISOM_GEMINI_API_KEY_1"]="fixture-key"
+        os.environ["ISOM_GEMINI_MODEL"]="gemini-3.8-flash"
+        main.subtitle_scan.resources=lambda root:(Path(sys.executable),Path(__file__))
+        main.commons_video.search=lambda query: []
+        def language_search_fixture(pid,body,*,query_language=None):
+            session=main.COLLECTOR.start(pid,{**body,"browser":True,"force":True},query_language=query_language)
+            with (main.DATA/"language-searches.jsonl").open("a",encoding="utf-8") as trace:
+                trace.write(json.dumps([query_language,[(row["platform"],row["query"],row["searchUrl"])
+                                                        for row in session["sources"]]],ensure_ascii=False)+"\n")
+            for row in session["sources"]:
+                main.COLLECTOR.save_status(session["id"],row["platform"],"empty",0)
+            return session
+        main.BROWSER_SEARCH.start=language_search_fixture
 
 main.init();main.ThreadingHTTPServer(("127.0.0.1",int(os.environ["SIDECAR_PORT"])),main.Handler).serve_forever()

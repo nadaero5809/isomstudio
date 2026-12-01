@@ -15,9 +15,10 @@ from collect.reference_page import ReferencePages
 from collect.seller_pages import parsed_url
 from collect.public_search import normalize_link
 from collect.service import Collector
-from collect import commons_video, providers, video_download, youtube_publish
+from collect import commons_video, naver_datalab, providers, video_download, youtube_publish
 from core import famous, rank_edit, shorts_music, subtitle_scan, local_storage, publication
 from core.credential_store import ApiKeyStore
+from core.typecast_tts import Typecast
 from core.shorts_schedule import random_time
 from collect.browser_search import BrowserSearch
 from collect.seller_catalog import SellerCatalog
@@ -29,6 +30,7 @@ from ai.video_reference import identify_from_video
 ROOT=Path(__file__).resolve().parents[2]
 DATA=local_storage.data_root(ROOT).resolve()
 API_KEYS=ApiKeyStore()
+TYPECAST=Typecast(API_KEYS)
 DIST=ROOT/"apps/web/dist"
 FFMPEG=os.environ.get("ISOM_FFMPEG","ffmpeg")
 FFPROBE=os.environ.get("ISOM_FFPROBE","ffprobe")
@@ -87,6 +89,7 @@ def init():
     DATA.mkdir(parents=True,exist_ok=True);(DATA/"projects").mkdir(exist_ok=True)
     text_provider.restore_keys(API_KEYS)
     providers.restore_youtube_key(API_KEYS)
+    TYPECAST.restore()
     if (DATA/"app.db").is_file():
         with db() as old:
             if old.execute("PRAGMA user_version").fetchone()[0]<2:
@@ -241,28 +244,55 @@ def invalidate(pid):
         f=pd(pid)/n
         if f.exists():os.replace(f,f.with_suffix(f.suffix+".bak"))
     touch(pid)
-def script_save(pid,d):
+def typecast_narration(pid,text,voice):
+    root=pd(pid)
+    relative="voice/typecast-"+digest([text,voice["id"],voice["model"]])[:20]+".wav"
+    target=root/relative
+    target.parent.mkdir(exist_ok=True)
+    if target.is_file():
+        return {"voicePath":relative,"voiceDuration":probe(target)}
+    raw=TYPECAST.synthesize(text,voice)
+    with tempfile.TemporaryDirectory(prefix="typecast-",dir=target.parent) as temporary:
+        stage=Path(temporary)/"narration.wav"
+        stage.write_bytes(raw)
+        duration=probe(stage)
+        if duration<=0:raise ValueError("타입캐스트 음성 길이를 확인하지 못했습니다.")
+        os.replace(stage,target)
+    return {"voicePath":relative,"voiceDuration":duration}
+
+def local_voice(folder,text):
+    if os.name!="nt":raise ValueError("Windows 음성 엔진이 필요합니다")
+    folder.mkdir(exist_ok=True)
+    (folder/"script.txt").write_text(text,encoding="utf-8")
+    cmd="Add-Type -AssemblyName System.Speech; $s=New-Object System.Speech.Synthesis.SpeechSynthesizer; $v=$s.GetInstalledVoices() | Where-Object {$_.VoiceInfo.Culture.Name -eq 'ko-KR'} | Select-Object -First 1; if(-not $v){throw 'Korean voice not installed'}; $s.SelectVoice($v.VoiceInfo.Name); $s.SetOutputToWaveFile((Join-Path (Get-Location) 'narration.wav')); $s.Speak([IO.File]::ReadAllText((Join-Path (Get-Location) 'script.txt'))); $s.Dispose()"
+    voice=folder/"narration.wav"
+    voice.unlink(missing_ok=True)
+    powershells=list(dict.fromkeys(filter(None,(shutil.which("powershell.exe"),shutil.which("pwsh.exe")))))
+    for executable in powershells:
+        try:
+            proc=subprocess.run([executable,"-NoProfile","-NonInteractive","-Command","$ErrorActionPreference='Stop'; "+cmd],
+                                cwd=folder,capture_output=True,timeout=45,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+        except (OSError,subprocess.SubprocessError):
+            continue
+        if proc.returncode==0 and voice.is_file() and voice.stat().st_size>44:
+            return voice
+    raise ValueError("한국어 Windows 음성을 사용할 수 없습니다.")
+
+def script_save(pid,d,*,prepared_voice=None):
     project(pid);lines=[x.strip() for x in str(d.get("text","")).splitlines() if x.strip()]
     if not lines or len(lines)>40 or any(len(x)>180 for x in lines):raise ValueError("대본은 한 줄 180자 이하, 1~40줄로 입력하세요")
     mode=d.get("voiceMode","none")
-    if mode not in ("none","sapi"):raise ValueError("지원하지 않는 음성 모드")
+    if mode not in ("none","sapi","typecast"):raise ValueError("지원하지 않는 음성 모드")
     value={"text":"\n".join(lines),"lines":lines,"voiceMode":mode,"createdAt":now(),"voicePath":None}
     if mode=="sapi":
-        if os.name!="nt":raise ValueError("Windows 음성 엔진이 필요합니다")
-        folder=pd(pid)/"voice";folder.mkdir(exist_ok=True);(folder/"script.txt").write_text(value["text"],encoding="utf-8")
-        cmd="Add-Type -AssemblyName System.Speech; $s=New-Object System.Speech.Synthesis.SpeechSynthesizer; $v=$s.GetInstalledVoices() | Where-Object {$_.VoiceInfo.Culture.Name -eq 'ko-KR'} | Select-Object -First 1; if(-not $v){throw 'Korean voice not installed'}; $s.SelectVoice($v.VoiceInfo.Name); $s.SetOutputToWaveFile((Join-Path (Get-Location) 'voice/narration.wav')); $s.Speak([IO.File]::ReadAllText((Join-Path (Get-Location) 'voice/script.txt'))); $s.Dispose()"
-        voice=folder/"narration.wav"
-        voice.unlink(missing_ok=True)
-        powershells=list(dict.fromkeys(filter(None,(shutil.which("powershell.exe"),shutil.which("pwsh.exe")))))
-        for executable in powershells:
-            try:
-                proc=subprocess.run([executable,"-NoProfile","-NonInteractive","-Command","$ErrorActionPreference='Stop'; "+cmd],
-                                    cwd=pd(pid),capture_output=True,timeout=45)
-            except (OSError,subprocess.SubprocessError):
-                continue
-            if proc.returncode==0 and voice.is_file() and voice.stat().st_size>44:break
-        else:raise ValueError("한국어 Windows 음성을 사용할 수 없습니다. 자막 전용으로 저장할 수 있습니다.")
-        value["voicePath"]="voice/narration.wav";value["voiceDuration"]=probe(pd(pid)/value["voicePath"])
+        voice=local_voice(pd(pid)/"voice",value["text"])
+        value["voicePath"]="voice/narration.wav";value["voiceDuration"]=probe(voice)
+    elif mode=="typecast":
+        if prepared_voice is None:
+            voice=(production_record(pid) or {}).get("typecastVoice")
+            if not voice:raise ValueError("이 편에 연결된 타입캐스트 음성이 없습니다.")
+            prepared_voice=typecast_narration(pid,value["text"],voice)
+        value.update(prepared_voice)
     atomic(pd(pid)/"script.json",value);invalidate(pid);return value
 def probe(path):
     proc=subprocess.run([FFPROBE,"-v","error","-show_entries","format=duration","-of","json",str(path)],capture_output=True,timeout=15)
@@ -392,6 +422,23 @@ def save_setting(key,value):
 
 def bgm_settings():
     return setting("bgm",shorts_music.DEFAULT)
+
+NAVER_DATALAB=naver_datalab.Datalab()
+
+def datalab_key(category,period):
+    if not isinstance(category,str) or not isinstance(period,str) or category not in naver_datalab.CATEGORIES or period not in naver_datalab.PERIODS:
+        raise ValueError("데이터랩 분야와 기간을 선택하세요.")
+    return f"naver-ranking-{category}-{period}"
+
+def datalab_rank(category,period):
+    saved=setting(datalab_key(category,period),None)
+    try:
+        if category==naver_datalab.DEFAULT_CATEGORY and period=="date":
+            return NAVER_DATALAB.latest()
+        return naver_datalab.browser_rank(BROWSER_SEARCH.datalab_rank(category,period))
+    except (providers.ProviderError,ValueError) as error:
+        if not saved:raise
+        return {**saved,"notice":str(error)}
 
 
 def storage_status():
@@ -693,6 +740,8 @@ def snapshot(pid):
     elif reference and reference.get("state")=="checking" and pid not in REFERENCE_RUNNING:
         reference={**reference,"state":"failed"}
     production=production_record(pid)
+    if production and production.get("clearCaptionsOnly"):
+        production["captionChecks"]=famous_caption_checks(production)
     previous=next(iter(render_versions(pid)),None) if production and not rr and t else None
     return {**p,"production":production,"basket":basket_ids(pid),"referenceNote":note,"productReference":reference,"stage":stage,"stageLabel":STATES[stage],"items":items(pid),"selection":s,"script":sc,"timeline":t,"seo":seo,"render":rr,"previousRender":previous,"jobs":js,"board":COLLECTOR.latest(pid)}
 
@@ -803,8 +852,19 @@ def start_famous(body):
     sites=body.get("sites",[])
     if not isinstance(sites,list) or any(site not in famous.SITES for site in sites) or len(set(sites))!=len(sites):
         raise ValueError("지원하는 영상 검색 사이트를 선택하세요.")
+    sites=[site for site in famous.SITES if site in sites]
+    search_languages=None
+    if "searchLanguages" in body:
+        selected=body["searchLanguages"]
+        if (not isinstance(selected,list) or not selected or
+                any(not isinstance(lang,str) or lang not in famous.SEARCH_LANGUAGES for lang in selected)):
+            raise ValueError("영상 검색 언어를 한 개 이상 선택하세요.")
+        search_languages=[lang for lang in famous.SEARCH_LANGUAGES if lang in selected]
     use_ai=body.get("useAI") is True
-    narrate=body.get("narrate") is True
+    tts=body.get("ttsProvider","local" if body.get("narrate") is True else "none")
+    if tts not in ("none","local","typecast"):raise ValueError("TTS 방식을 선택하세요.")
+    narrate=tts!="none"
+    clear_captions_only=body.get("clearCaptionsOnly") is True
     category=body.get("category","animal")
     if not isinstance(category,str) or category not in famous.THEMES:
         raise ValueError("유명 쇼츠 유형을 선택하세요.")
@@ -813,6 +873,7 @@ def start_famous(body):
                    (not text_provider.key_at(slot) if provider=="gemini" else not text_provider.cli_path())):
         raise ValueError("설정에서 사용할 AI를 연결하세요.")
     rank_options=rank_edit.options(body.get("rankOptions",{}))
+    if clear_captions_only:rank_options["blur"]="off"
     count=body.get("count",1)
     topic=body.get("topic","")
     request_id=body.get("requestId")
@@ -823,6 +884,7 @@ def start_famous(body):
         raise ValueError("유효하지 않은 제작 요청입니다.")
     music=shorts_music.options(body["music"]) if "music" in body else bgm_settings()
     language=publication.fields({"language":body.get("language","ko")})["language"]
+    voice=TYPECAST.voice(body.get("typecastVoiceId")) if tts=="typecast" else None
     with LOCK:
         with db() as connection:
             ids=[row["id"] for row in connection.execute("SELECT id FROM projects ORDER BY project_no DESC")]
@@ -838,9 +900,15 @@ def start_famous(body):
             first=first or pid
             record={"mode":"famous","state":"queued","theme":theme,"category":category,"topic":topic,
                     "batchId":batch,"batchIndex":index,"batchCount":count,"recentTopics":recent,
-                    "autoContinue":True,"rankOptions":rank_options,"musicOptions":music,"publicationLanguage":language,"sites":sites,"useAI":use_ai,
-                    "narrate":narrate,"provider":provider if use_ai else None,"slot":slot if use_ai else None,
+                    "autoContinue":True,"chooseSources":body.get("chooseSources") is True and not clear_captions_only,
+                    "clearCaptionsOnly":clear_captions_only,
+                    "rankOptions":rank_options,"musicOptions":music,"publicationLanguage":language,"sites":sites,"useAI":use_ai,
+                    "searchProvider":provider if provider in ("gemini","codex") else None,
+                    "searchSlot":slot if type(slot) is int and 1<=slot<=5 else 1,
+                    "narrate":narrate,"ttsProvider":tts,"typecastVoice":voice,
+                    "provider":provider if use_ai else None,"slot":slot if use_ai else None,
                     "topicSelection":{"method":"direct" if topic else "local"}}
+            if search_languages is not None:record["searchLanguages"]=search_languages
             production_activity(pid,record,f"{index}/{count} 제작 대기",0)
             recent=[theme["id"],*recent]
     FAMOUS_POOL.submit(advance_famous_batch)
@@ -872,6 +940,9 @@ def advance_famous_batch():
         FAMOUS_CANCEL[pid]=threading.Event()
         record.update(state="sources" if resume=="analyzing" else "selecting" if use_trend else "collecting")
         production_activity(pid,record,f'{record["batchIndex"]}/{record["batchCount"]} 제작 시작',5)
+        if resume=="analyzing" and record.get("chooseSources"):
+            queue_famous(pid,automatic=True)
+            return
     try:
         if resume=="analyzing":queue_famous(pid,automatic=True)
         elif resume=="collecting":acquire_famous(pid)
@@ -884,20 +955,13 @@ def advance_famous_batch():
 
 def begin_famous_sources(pid,sites,recent):
     record=production_record(pid)
-    if record.get("topic") and record.get("useAI"):
-        try:
-            words=text_provider.quick_search_queries(record["topic"],record["provider"],record["slot"])
-            suffix=famous.custom_search_suffix(record.get("batchIndex",1))
-            record["theme"]["queries"].update({key:value+suffix[key] for key,value in words.items() if key in ("en","zh") and value})
-            with LOCK:production_activity(pid,record,"직접 입력 주제 · 해외 검색어 생성 완료")
-        except (ValueError,OSError):
-            with LOCK:production_activity(pid,record,"해외 검색어를 빠르게 받지 못해 직접 입력한 원문으로 검색합니다.")
     if record["state"]=="selecting":
         def report_sample(query,count):
             message=f"표본 조회 · {query}" if count is None else f"표본 조회 · {query} · 비교 가능 {count}개"
             with LOCK:
                 production_activity(pid,record,"유튜브 "+message)
-        selection,method=famous.youtube_theme(recent,record["category"],report=report_sample)
+        selection,method=famous.youtube_theme(recent,record["category"],report=report_sample,
+                                             language=record.get("searchLanguages",["ko"])[0])
         if production_cancelled(pid):
             finish_famous_cancel(pid,record)
             return
@@ -961,7 +1025,11 @@ def fetch_source_file(pid,item,cancelled):
     if shutil.disk_usage(DATA).free<3*1024**3+video_download.MAX_BYTES:
         raise video_download.DownloadError("space","영상을 받을 저장 공간이 부족합니다")
     with tempfile.TemporaryDirectory(prefix="isom-original-",dir=pd(pid)) as directory:
-        file=video_download.download(ROOT,FFMPEG,item,Path(directory),cancelled)
+        source_metadata={}
+        if item["platform"]=="타오바오":
+            file,source_metadata=video_download.download_taobao(item,Path(directory),SELLER.transport,cancelled)
+        else:
+            file=video_download.download(ROOT,FFMPEG,item,Path(directory),cancelled)
         try:
             info=probe_video(file)
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
@@ -970,7 +1038,7 @@ def fetch_source_file(pid,item,cancelled):
             raise video_download.DownloadError("format","영상 길이가 2초 미만입니다")
         if cancelled():
             raise video_download.DownloadError("cancelled","원본 받기가 취소됐습니다")
-        return commit_source_file(pid,item,file,info)
+        return commit_source_file(pid,item,file,{**info,**source_metadata})
 
 def commit_source_file(pid,item,file,info):
     sid=uid("src")
@@ -1017,43 +1085,208 @@ def run_download_job(jid,pid,item):
     except Exception:
         update_job(jid,"failed",0,"영상 파일을 저장하지 못했습니다")
 
-def acquire_platform_videos(pid,record):
+def enough_famous_sources(ready,target):
+    if target is not None:
+        return len(ready)>=target
+    return sum((item["metadata"] or {}).get("orientation")=="portrait" for item in ready)>=4
+
+FAMOUS_CAPTION_LABELS={
+    "clear":"자막 미감지",
+    "detected":"화면 글자 감지 · 제외",
+    "unavailable":"자막 감지 도구 없음 · 제외",
+    "failed":"자막 확인 실패 · 제외",
+}
+
+def famous_caption_key(item):
+    return item["sha256"] or item["local_path"]
+
+def famous_caption_checks(record):
+    return record.get("captionChecks",{}) if record.get("captionAuditVersion")==subtitle_scan.AUDIT_VERSION else {}
+
+def eligible_famous_sources(pid,record):
+    ready=prepared_famous(pid)
+    if not record.get("clearCaptionsOnly"):
+        return ready
+    checks=famous_caption_checks(record)
+    return [item for item in ready if checks.get(famous_caption_key(item))=="clear"]
+
+def save_famous_caption_check(pid,record,item,status):
+    with LOCK:
+        checks=famous_caption_checks(record)
+        checks[famous_caption_key(item)]=status
+        record.update(captionChecks=checks,captionAuditVersion=subtitle_scan.AUDIT_VERSION)
+        production_activity(pid,record,f"원본 자막 · {FAMOUS_CAPTION_LABELS[status]} · {item['title'][:72]}")
+
+def scan_new_famous_sources(pid,record):
+    if not record.get("clearCaptionsOnly"):
+        return
+    for item in prepared_famous(pid):
+        if production_cancelled(pid):
+            return
+        if famous_caption_key(item) in famous_caption_checks(record):
+            continue
+        with LOCK:
+            production_activity(pid,record,"원본 전체 자막 확인 중 · "+item["title"][:72])
+        save_famous_caption_check(pid,record,item,full_famous_caption_status(pid,item))
+
+def translate_famous_search(pid,record,sites):
+    topic=record.get("topic")
+    if not topic:
+        return sites
+    queries=record["theme"]["queries"]
+    chinese_sites=[site for site in sites if site in providers.ZH]
+    chinese_ready=famous.is_chinese_query(topic) or record.get("chineseSearchReady") is True
+    needs_chinese=bool(chinese_sites and not chinese_ready)
+    if not needs_chinese and (not record.get("useAI") or record.get("searchTranslationAttempted")):
+        return sites
+
+    preferred=record.get("searchProvider") or record.get("provider")
+    slot=record.get("searchSlot") or record.get("slot") or 1
+    if needs_chinese:
+        gemini_slot=next((index for index in dict.fromkeys([slot,1,2,3,4,5]) if text_provider.key_at(index)),None)
+        available={}
+        if gemini_slot is not None:available["gemini"]=gemini_slot
+        if text_provider.cli_path():available["codex"]=slot
+        providers_to_try=[(provider,available[provider]) for provider in dict.fromkeys([preferred,"gemini","codex"])
+                          if provider in available]
+    else:
+        providers_to_try=[(preferred,slot)] if preferred else []
+
+    suffix=famous.custom_search_suffix(record.get("batchIndex",1))
+    for provider,selected_slot in providers_to_try:
+        if production_cancelled(pid):
+            return []
+        try:
+            words=text_provider.quick_search_queries(topic,provider,selected_slot,timeout=20 if needs_chinese else 5)
+        except (ValueError,OSError,subprocess.SubprocessError):
+            continue
+        if words.get("en"):queries["en"]=words["en"]+suffix["en"]
+        translated_chinese=famous.is_chinese_query(words.get("zh",""))
+        if translated_chinese:
+            queries["zh"]=words["zh"]+suffix["zh"]
+            record["chineseSearchReady"]=True
+        if not needs_chinese or translated_chinese:
+            record["searchTranslationAttempted"]=True
+            message=f"자동 번역 · 중국어 검색어 {queries['zh']}" if needs_chinese else "직접 입력 주제 · 해외 검색어 생성 완료"
+            with LOCK:production_activity(pid,record,message)
+            return sites
+
+    record["searchTranslationAttempted"]=True
+    if needs_chinese:
+        with LOCK:production_activity(pid,record,"중국어 검색어를 만들지 못해 "+", ".join(chinese_sites)+" 검색을 건너뜁니다. 설정에서 AI 연결을 확인하세요.")
+        return [site for site in sites if site not in chinese_sites]
+    with LOCK:production_activity(pid,record,"해외 검색어를 생성하지 못해 직접 입력한 원문으로 검색합니다.")
+    return sites
+
+def localized_famous_languages(pid,record):
+    selected=record["searchLanguages"]
+    topic=record.get("topic")
+    if not topic:
+        return selected
+    ready=set(record.get("translatedSearchLanguages",[]))
+    original=famous.topic_language(topic)
+    if original:ready.add(original)
+    missing=[lang for lang in selected if lang not in ready]
+    if not missing:
+        record.pop("searchMessage",None)
+        return selected
+
+    preferred=record.get("searchProvider") or record.get("provider")
+    slot=record.get("searchSlot") or record.get("slot") or 1
+    gemini_slot=next((index for index in dict.fromkeys([slot,1,2,3,4,5]) if text_provider.key_at(index)),None)
+    available={"gemini":gemini_slot,"codex":slot if text_provider.cli_path() else None}
+    suffix=famous.custom_search_suffix(record.get("batchIndex",1))
+    queries=record["theme"]["queries"]
+    for provider in dict.fromkeys([preferred,"gemini","codex"]):
+        if production_cancelled(pid):return []
+        if not available.get(provider):continue
+        try:
+            words=text_provider.quick_search_queries(topic,provider,available[provider],timeout=20)
+        except (ValueError,OSError,subprocess.SubprocessError):
+            continue
+        for lang in missing:
+            word=words.get(lang,"")
+            if famous.topic_language(word)==lang:
+                try:providers.queries({lang:word})
+                except ValueError:continue
+                queries[lang]=word+suffix[lang]
+                ready.add(lang)
+        missing=[lang for lang in missing if lang not in ready]
+        if not missing:break
+
+    languages=[lang for lang in selected if lang in ready]
+    record["translatedSearchLanguages"]=languages
+    record.pop("searchMessage",None)
+    with LOCK:
+        if languages:
+            production_activity(pid,record,"영상 검색어 · "+" · ".join(f"{famous.SEARCH_LANGUAGES[lang]} {queries[lang]}" for lang in languages))
+        if missing:
+            skipped=", ".join(famous.SEARCH_LANGUAGES[lang] for lang in missing)
+            record["searchMessage"]=f"번역 검색어를 만들지 못해 {skipped} 검색을 건너뜁니다. 설정에서 AI 연결을 확인하세요."
+            production_activity(pid,record,record["searchMessage"])
+    return languages
+
+def acquire_platform_videos(pid,record,target=None,languages=None):
     prior=COLLECTOR.latest(pid)
-    sites=record.get("sites",[row["platform"] for row in (prior or {}).get("sources",[])])
+    saved_sites=record.get("sites",[row["platform"] for row in (prior or {}).get("sources",[])])
+    sites=[site for site in famous.SITES if site in saved_sites]
+    if not sites:
+        return
+    if enough_famous_sources(eligible_famous_sources(pid,record),target):
+        return
+    if languages is None:
+        sites=translate_famous_search(pid,record,sites)
     if not sites:
         return
     results=record.setdefault("downloads",{})
     tried={key for key,entry in results.items() if entry.get("state")=="done"}
     blocked=set()
     youtube_api=True
+    limit=12
+    attempts={site:0 for site in sites if site in video_download.SUPPORTED}
     attempt_count=0
-    for round_no,queries in enumerate(famous.search_rounds(record["theme"]),1):
-        if attempt_count>=12 or sum(x["metadata"].get("orientation")=="portrait" for x in prepared_famous(pid))>=4:
+    rounds=[(lang,queries) for queries in famous.search_rounds(record["theme"],record.get("category"))
+            for lang in ([None] if languages is None else languages)]
+    initial_rounds=len(languages) if languages is not None else 0
+    pending={"queued","running","retry_queued","browser_starting","opening","waiting","login","restricted","reading"}
+    for round_no,(lang,queries) in enumerate(rounds,1):
+        if round_no>initial_rounds and (attempt_count>=limit or enough_famous_sources(eligible_famous_sources(pid,record),target)):
             break
-        if production_cancelled(pid) or not any(site not in blocked for site in sites):
+        active_sites=[site for site in sites if site not in blocked]
+        if production_cancelled(pid) or not active_sites:
             break
+        round_limit=limit if round_no>=initial_rounds else limit*round_no//initial_rounds
+        label=famous.SEARCH_LANGUAGES.get(lang)
+        query=f"{label} {queries[lang]}" if label else queries["ko"]
         try:
             with LOCK:
-                production_activity(pid,record,f"플랫폼 검색 {round_no}/3 · {', '.join(site for site in sites if site not in blocked)} · {queries['ko']}")
-            session=BROWSER_SEARCH.start(pid,{"queries":queries,"sources":[site for site in sites if site not in blocked],"officialYouTube":youtube_api})
+                production_activity(pid,record,f"플랫폼 검색 {round_no}/{len(rounds)} · {', '.join(active_sites)} · {query}")
+            session=BROWSER_SEARCH.start(pid,{"queries":queries,"sources":active_sites,"officialYouTube":youtube_api},query_language=lang)
         except ValueError as exc:
             with LOCK:production_activity(pid,record,str(exc))
             session=None
         deadline=time.monotonic()+230
-        while time.monotonic()<deadline and attempt_count<12 and not production_cancelled(pid):
-            ready=prepared_famous(pid)
-            if sum(x["metadata"].get("orientation")=="portrait" for x in ready)>=4:
-                break
-            rows=sorted((x for x in items(pid) if x["kind"]=="link" and not x["used_by"] and x["platform"] in video_download.SUPPORTED
-                         and x["platform"] in sites and x["platform"] not in blocked and x["id"] not in tried),
-                        key=lambda x:famous.discovery_priority(x,record["theme"]),reverse=True)
-            if rows:
-                item=rows[0]
+        while session and time.monotonic()<deadline and not production_cancelled(pid):
+            ready=eligible_famous_sources(pid,record)
+            current=COLLECTOR.get(session["id"])
+            waiting=[source for source in (current or {}).get("sources",[]) if source["state"] in pending]
+            if attempt_count>=round_limit or enough_famous_sources(ready,target):
+                if round_no>initial_rounds or not waiting:break
+                time.sleep(.4)
+                continue
+            protected=set(attempts) if session and round_no<len(rounds) else {source["platform"] for source in waiting}
+            protected.intersection_update(attempts)
+            protected.difference_update(blocked)
+            rows=(item for item in items(pid) if item["kind"]=="link" and not item["used_by"]
+                  and item["platform"] in attempts and item["platform"] not in blocked and item["id"] not in tried)
+            item=famous.next_platform_video(rows,attempts,protected,limit,record["theme"])
+            if item:
                 tried.add(item["id"])
-                attempt_count+=1
+                attempts[item["platform"]]+=1
+                attempt_count=sum(attempts.values())
                 results[item["id"]]={"state":"running"}
                 with LOCK:
-                    production_activity(pid,record,f"원본 받기 {attempt_count}/12 · {item['platform']} · {item['title'][:72]}")
+                    production_activity(pid,record,f"원본 받기 {attempt_count}/{limit} · {item['platform']} · {item['title'][:72]}")
                 try:
                     for retry in range(2):
                         try:
@@ -1064,9 +1297,11 @@ def acquire_platform_videos(pid,record):
                                 raise
                     orientation=stored["metadata"].get("orientation")
                     results[item["id"]]={"state":"done","orientation":orientation}
-                    ready=prepared_famous(pid)
+                    scan_new_famous_sources(pid,record)
+                    ready=eligible_famous_sources(pid,record)
                     portrait=sum(x["metadata"].get("orientation")=="portrait" for x in ready)
-                    message=f"원본 검증 {min(4,len(ready))}/4 · 세로 {portrait}개 · {item['title'][:72]}"
+                    label="자막 미감지 원본" if record.get("clearCaptionsOnly") else "원본 검증"
+                    message=f"{label} {min(4,len(ready))}/4 · 세로 {portrait}개 · {item['title'][:72]}"
                 except video_download.DownloadError as exc:
                     if exc.code=="cancelled":
                         break
@@ -1076,9 +1311,7 @@ def acquire_platform_videos(pid,record):
                     message=f"{item['platform']} · {exc} · {item['title'][:72]}"
                 with LOCK:production_activity(pid,record,message)
                 continue
-            current=COLLECTOR.get(session["id"]) if session else None
-            pending={"queued","running","retry_queued","browser_starting","opening","waiting","login","restricted","reading"}
-            if not current or not any(x["state"] in pending for x in current["sources"]):
+            if not waiting:
                 break
             time.sleep(.4)
         if not session:
@@ -1097,14 +1330,26 @@ def acquire_platform_videos(pid,record):
             if not browser_closed:
                 production_activity(pid,record,"검색 탭 종료가 지연돼 확보한 원본으로 진행합니다.")
         if not browser_closed:break
-        if sum(x["metadata"].get("orientation")=="portrait" for x in prepared_famous(pid))>=4:
-            break
 
 def acquire_famous(pid):
     record=production_record(pid)
+    caption_only=record.get("clearCaptionsOnly")
+    if caption_only:
+        python,model=subtitle_scan.resources(ROOT)
+        if not python or not python.is_file() or not model:
+            with LOCK:
+                if production_cancelled(pid):
+                    finish_famous_cancel(pid,record)
+                    return
+                record.update(state="sources",message="자막 감지 도구를 찾을 수 없어 원본 검색을 멈췄습니다.")
+                production_activity(pid,record,record["message"],20)
+            return
     acquired=0
     try:
-        acquire_platform_videos(pid,record)
+        scan_new_famous_sources(pid,record)
+        target_count=4 if caption_only else max(6,len(prepared_famous(pid))+4) if record.get("chooseSources") else None
+        languages=localized_famous_languages(pid,record) if "searchLanguages" in record else None
+        acquire_platform_videos(pid,record,target_count,languages)
         if production_cancelled(pid):
             finish_famous_cancel(pid,record)
             return
@@ -1116,19 +1361,29 @@ def acquire_famous(pid):
         used={row["url"] for row in used_items if row["url"]}
         existing_hashes.update(row["sha256"] for row in used_items if row["sha256"])
         downloaded_attempts=0
-        ready=prepared_famous(pid)
+        ready=eligible_famous_sources(pid,record)
         ready_count=len(ready)
         portrait_count=sum(x["metadata"].get("orientation")=="portrait" for x in ready)
-        with LOCK:
-            production_activity(pid,record,"Commons 원본 검색 · "+record["theme"]["commons"],20+5*min(4,ready_count))
-        candidates=commons_video.search(record["theme"]["commons"]) if portrait_count<4 else []
+        candidates=[]
+        if not enough_famous_sources(ready,target_count) and languages!=[]:
+            theme=record["theme"]
+            commons_query=theme["commons"] if languages is None or "en" in languages and not record.get("topic") else theme["queries"][languages[0]]
+            with LOCK:
+                production_activity(pid,record,"Commons 원본 검색 · "+commons_query,20+5*min(4,ready_count))
+            candidates=commons_video.search(commons_query)
         with LOCK:
             production_activity(pid,record,f"Commons · 라이선스·형식 조건 통과 {len(candidates)}개")
         for candidate in candidates:
             if production_cancelled(pid):
                 finish_famous_cancel(pid,record)
                 return
-            if ready_count+acquired>=6 or portrait_count>=4 or downloaded_attempts>=8:break
+            if caption_only:
+                enough=ready_count>=target_count
+            elif target_count is not None:
+                enough=ready_count+acquired>=target_count
+            else:
+                enough=ready_count+acquired>=6 or portrait_count>=4
+            if enough or downloaded_attempts>=8:break
             if candidate["url"] in used or candidate["url"] in existing:continue
             if shutil.disk_usage(DATA).free<3*1024**3+commons_video.MAX_BYTES:
                 raise ValueError("영상을 받을 저장 공간이 부족합니다.")
@@ -1164,17 +1419,26 @@ def acquire_famous(pid):
                     portrait_count+=info["orientation"]=="portrait"
                     existing.add(candidate["url"])
                     existing_hashes.add(sha)
+                    if caption_only:
+                        scan_new_famous_sources(pid,record)
+                        ready=eligible_famous_sources(pid,record)
+                        ready_count=len(ready)
                     with LOCK:
-                        total=min(4,ready_count+acquired)
+                        total=min(4,ready_count if caption_only else ready_count+acquired)
                         production_activity(pid,record,f"Commons 원본 검증 · {info['duration']:.1f}초 · {original.suffix.lstrip('.').upper()} · {candidate['license']}")
-                        production_activity(pid,record,f"편집용 원본 확보 {total}/4",20+5*total)
+                        label="자막 미감지 원본" if caption_only else "편집용 원본 확보"
+                        production_activity(pid,record,f"{label} {total}/4",20+5*total)
             except (OSError,ValueError,subprocess.SubprocessError):
                 with LOCK:production_activity(pid,record,"Commons 다운로드 또는 영상 확인 실패")
                 continue
-        count=len(prepared_famous(pid))
-        record["message"]=f"편집 가능한 서로 다른 영상 {min(count,4)}/4개 · Commons 추가 {acquired}개"
+        scan_new_famous_sources(pid,record)
+        count=len(eligible_famous_sources(pid,record))
+        record["message"]=(f"자막 미감지 원본 {min(count,4)}/4개" if caption_only else
+                           f"편집 가능한 원본 {count}개" if target_count is not None else
+                           f"편집 가능한 서로 다른 영상 {min(count,4)}/4개")+f" · Commons 추가 {acquired}개"
     except Exception as error:
-        record["message"]=f"원본 검색을 마치지 못했습니다 · 편집 가능 {len(prepared_famous(pid))}/4개"
+        label="자막 미감지 원본" if caption_only else "편집 가능"
+        record["message"]=f"원본 검색을 마치지 못했습니다 · {label} {min(4,len(eligible_famous_sources(pid,record)))}/4개"
         with LOCK:production_activity(pid,record,"원본 확보 중 오류 · "+type(error).__name__)
     with LOCK:
         if production_cancelled(pid):
@@ -1189,6 +1453,10 @@ def retry_famous_sources(pid):
         record=production_record(pid)
         if not record or record.get("mode")!="famous" or record["state"] not in ("sources","cancelled"):
             raise ValueError("원본 파일이 부족한 유명 쇼츠를 선택하세요.")
+        record.pop("selectedSourceIds",None)
+        if record.get("clearCaptionsOnly"):
+            record["captionChecks"]={key:status for key,status in famous_caption_checks(record).items()
+                                     if status in ("clear","detected")}
         if record.get("batchId"):
             record.update(state="queued",resumePhase="collecting",message="같은 주제로 다시 검색할 차례를 기다립니다.")
             production_activity(pid,record,record["message"])
@@ -1205,10 +1473,19 @@ def continue_famous_if_ready(pid):
         record=production_record(pid)
         if not record or record.get("mode")!="famous" or record["state"]!="sources":
             return
+        if record.get("chooseSources") and not record.get("selectedSourceIds"):
+            FAMOUS_POOL.submit(advance_famous_batch)
+            return
+        ready=eligible_famous_sources(pid,record)
+        if record.get("clearCaptionsOnly") and len(ready)<4 and any(
+                famous_caption_key(item) not in famous_caption_checks(record) for item in prepared_famous(pid)):
+            retry_famous_sources(pid)
+            return
         if record.get("batchId"):
-            if len(prepared_famous(pid))<4:return
+            if len(ready)<4:return
             record.update(state="queued",resumePhase="analyzing")
-            production_activity(pid,record,"편집 가능한 원본 4개 확보 · 렌더 순서 대기",42)
+            label="자막 미감지 원본" if record.get("clearCaptionsOnly") else "편집 가능한 원본"
+            production_activity(pid,record,f"{label} 4개 확보 · 렌더 순서 대기",42)
             FAMOUS_POOL.submit(advance_famous_batch)
             return
         try:queue_famous(pid,automatic=True)
@@ -1241,7 +1518,44 @@ def cancel_famous(pid):
             FAMOUS_CANCEL.setdefault(pid,threading.Event()).set()
         return {"requested":production_cancelled(pid)}
 
-def queue_famous(pid,*,automatic=False):
+def famous_source_choices(pid):
+    record=production_record(pid) or {}
+    if record.get("mode")!="famous" or not record.get("chooseSources") or record.get("state") not in ("sources","error","cancelled"):
+        raise ValueError("원본을 직접 고를 수 있는 바이럴 쇼츠를 선택하세요.")
+    return prepared_famous(pid)
+
+def check_famous_caption(pid,source_id):
+    item=next((item for item in famous_source_choices(pid) if item["id"]==source_id),None)
+    if not item:raise ValueError("편집 가능한 원본 영상이 없습니다.")
+    return famous_caption_result(pid,item)
+
+def famous_caption_result(pid,item,window=None):
+    folder=pd(pid).resolve()
+    media=(folder/item["local_path"]).resolve()
+    if not media.is_relative_to(folder) or not media.is_file():
+        return {"status":"failed"}
+    try:
+        if window is None:
+            window=famous.highlight(FFMPEG,media,probe_video(media)["duration"])
+        start,end=window["in"],round(window["in"]+window["duration"],6)
+        result=subtitle_scan.scan(ROOT,FFMPEG,folder,{"source":{"path":item["local_path"],"in":start,"out":end}})
+        status=("detected" if result["boxes"] else "clear") if result["status"]=="done" else result["status"]
+        return {"status":status,"start":start,"end":end}
+    except (OSError,ValueError,subprocess.SubprocessError):
+        return {"status":"failed"}
+
+def full_famous_caption_status(pid,item,duration=None):
+    folder=pd(pid).resolve()
+    media=(folder/item["local_path"]).resolve()
+    if not media.is_relative_to(folder) or not media.is_file():
+        return "failed"
+    try:
+        duration=probe_video(media)["duration"] if duration is None else duration
+        return subtitle_scan.audit_source(ROOT,FFMPEG,folder,media,duration)
+    except (OSError,ValueError,subprocess.SubprocessError):
+        return "failed"
+
+def queue_famous(pid,*,automatic=False,source_ids=None):
     with LOCK:
         record=production_record(pid)
         if not record or record["mode"]!="famous" or record["state"] not in ("sources","error","render","cancelled"):
@@ -1256,8 +1570,32 @@ def queue_famous(pid,*,automatic=False):
                 record["jobId"]=result["id"]
                 production_activity(pid,record,"MP4 합성 다시 요청",80)
                 return snapshot(pid)
-        verified=sorted(prepared_famous(pid),key=famous.edit_priority,reverse=True)
-        if len(verified)<4:raise ValueError("서로 다른 영상 파일 네 개가 필요합니다.")
+        verified=sorted(eligible_famous_sources(pid,record),key=famous.edit_priority,reverse=True)
+        if record.get("chooseSources"):
+            ids=record.get("selectedSourceIds") if automatic else source_ids
+            if not isinstance(ids,list) or len(ids)!=4 or not all(isinstance(sid,str) for sid in ids) or len(set(ids))!=4:
+                raise ValueError("제작에 사용할 서로 다른 원본 영상 4개를 선택하세요.")
+            verified=[item for item in verified if item["id"] in ids]
+            if len(verified)!=4:
+                if automatic:
+                    record.pop("selectedSourceIds",None)
+                    production_activity(pid,record,"선택한 원본 중 일부를 사용할 수 없습니다. 다시 선택하세요.",40)
+                    FAMOUS_POOL.submit(advance_famous_batch)
+                    return
+                raise ValueError("사용 가능한 원본 영상 4개를 다시 선택하세요.")
+            record["selectedSourceIds"]=ids
+            if not automatic and record.get("batchId"):
+                record.update(state="queued",resumePhase="analyzing")
+                production_activity(pid,record,"선택한 원본 4개 · 편집 순서 대기",42)
+                FAMOUS_POOL.submit(advance_famous_batch)
+                return snapshot(pid)
+        if len(verified)<4:
+            if record.get("clearCaptionsOnly"):
+                if automatic:
+                    retry_famous_sources(pid)
+                    return
+                raise ValueError("자막이 감지되지 않은 서로 다른 영상 4개가 필요합니다.")
+            raise ValueError("서로 다른 영상 파일 네 개가 필요합니다.")
         record["state"]="analyzing"
         FAMOUS_CANCEL[pid]=threading.Event()
         record.pop("rankMessage",None)
@@ -1280,6 +1618,11 @@ def render_famous(pid,record,candidates):
             if not media.is_relative_to(folder) or not media.is_file():continue
             try:
                 info=probe_video(media)
+                if record.get("clearCaptionsOnly"):
+                    status=full_famous_caption_status(pid,item,info["duration"])
+                    if status!="clear":
+                        save_famous_caption_check(pid,record,item,status)
+                        continue
                 window=famous.highlight(FFMPEG,media,info["duration"])
                 if window["sceneHash"] in scene_hashes:
                     excluded.append(item["id"])
@@ -1299,12 +1642,16 @@ def render_famous(pid,record,candidates):
             record["clipRejected"]=list(dict.fromkeys([*record.get("clipRejected",[]),*excluded]))
         if len(clips)<4:
             with LOCK:
-                retry=not record.get("clipsRetried")
+                retry=not record.get("chooseSources") and not record.get("clipsRetried")
+                record.pop("selectedSourceIds",None)
+                label="자막 미감지 편집 구간" if record.get("clearCaptionsOnly") else "서로 다른 편집 구간"
                 record.update(state="collecting" if retry else "sources",clipsRetried=True,
-                              message=f"서로 다른 편집 구간 {len(clips)}/4개 · 같은 주제의 원본을 더 찾을 수 있습니다.")
+                              message=f"{label} {len(clips)}/4개 · 같은 주제의 원본을 더 찾을 수 있습니다.")
                 production_activity(pid,record,record["message"],40)
             if retry:
                 FAMOUS_POOL.submit(acquire_famous,pid)
+            elif record.get("chooseSources"):
+                FAMOUS_POOL.submit(advance_famous_batch)
             return
         ai=None
         provider_label=""
@@ -1323,18 +1670,22 @@ def render_famous(pid,record,candidates):
         except famous.ThemeMismatch as exc:
             with LOCK:
                 record["themeRejected"]=list(dict.fromkeys([*record.get("themeRejected",[]),*exc.rejected]))
-                retry=not record.get("themeRetried")
+                retry=not record.get("chooseSources") and not record.get("themeRetried")
+                record.pop("selectedSourceIds",None)
                 record.update(state="collecting" if retry else "sources",message=str(exc),autoContinue=True)
                 record["themeRetried"]=True
                 production_activity(pid,record,record["message"],40)
             if retry:
                 FAMOUS_POOL.submit(acquire_famous,pid)
+            elif record.get("chooseSources"):
+                FAMOUS_POOL.submit(advance_famous_batch)
             return
         except (ValueError,KeyError,TypeError,OSError,subprocess.SubprocessError):
             if not ai:raise
             ranked=famous.rank_clips(clips,record["theme"])
             record["rankMessage"]="AI 순위를 받지 못해 장면 움직임과 확인 가능한 인기도로 정렬했습니다."
         preset=record.get("rankOptions") or rank_edit.options({})
+        if record.get("clearCaptionsOnly"):preset={**preset,"blur":"off"}
         caption_detections=[]
         if preset["blur"]=="auto":
             with LOCK:production_activity(pid,record,"원본 자막 감지 · 선택한 컷 4개 검사",72)
@@ -1345,6 +1696,18 @@ def render_famous(pid,record,candidates):
                 result=subtitle_scan.scan(ROOT,FFMPEG,folder,{"source":source})
                 caption_detections.append(result)
                 with LOCK:production_activity(pid,record,"원본 자막 · "+scan_summary(result)+" · "+item["title"][:65])
+        ids=[item["id"] for item,_,_ in ranked]
+        lines=[caption for _,_,caption in ranked]
+        text="\n".join(lines)
+        prepared_voice=None
+        if record.get("ttsProvider")=="typecast":
+            with LOCK:
+                if production_cancelled(pid):
+                    finish_famous_cancel(pid,record)
+                    return
+                voice=record["typecastVoice"]
+                production_activity(pid,record,"타입캐스트 내레이션 생성 · "+voice["name"],74)
+            prepared_voice=typecast_narration(pid,text,voice)
         with LOCK:
             if production_cancelled(pid):
                 finish_famous_cancel(pid,record)
@@ -1354,18 +1717,19 @@ def render_famous(pid,record,candidates):
             elif ai:
                 production_activity(pid,record,provider_label+" · 순위와 자막 응답 확인")
             production_activity(pid,record,"순위 확정 · 내레이션 생성 중" if record.get("narrate") else "순위 확정 · 자막 및 컷 구성 중",75)
-            ids=[item["id"] for item,_,_ in ranked]
-            lines=[caption for _,_,caption in ranked]
             save_selection(pid,ids)
             atomic(folder/"basket.json",ids)
-            text="\n".join(lines)
-            try:
-                script_save(pid,{"text":text,"voiceMode":"sapi" if record.get("narrate") else "none"})
-            except (ValueError,OSError,subprocess.SubprocessError):
-                if not record.get("narrate"):raise
-                script_save(pid,{"text":text,"voiceMode":"none"})
-                record["voiceMessage"]="한국어 Windows 음성을 사용할 수 없어 원본 소리와 자막으로 제작했습니다."
-                production_activity(pid,record,record["voiceMessage"])
+            if prepared_voice is not None:
+                script_save(pid,{"text":text,"voiceMode":"typecast"},prepared_voice=prepared_voice)
+                record["voiceMessage"]="타입캐스트 내레이션 · "+record["typecastVoice"]["name"]
+            else:
+                try:
+                    script_save(pid,{"text":text,"voiceMode":"sapi" if record.get("narrate") else "none"})
+                except (ValueError,OSError,subprocess.SubprocessError):
+                    if not record.get("narrate"):raise
+                    script_save(pid,{"text":text,"voiceMode":"none"})
+                    record["voiceMessage"]="한국어 Windows 음성을 사용할 수 없어 원본 소리와 자막으로 제작했습니다."
+                    production_activity(pid,record,record["voiceMessage"])
             title=record["theme"]["title"]+" TOP 4"
             credits=[]
             for item,_,_ in ranked:
@@ -1389,7 +1753,7 @@ def render_famous(pid,record,candidates):
                 start=marker["in"]
                 caption=marker["caption"].removeprefix(f"{marker['rank']}위 · ")
                 production_activity(pid,record,f"{marker['rank']}위 컷 · {start:.1f}~{start+marker['duration']:.1f}초 · {caption[:90]}")
-            tag={"funny":"#웃긴영상","viral":"#주제모음"}.get(record.get("category"),"#동물")
+            tag=famous.CATEGORY_TAGS.get(record.get("category"),"#동물")
             seo_save(pid,{"title":title,"description":"\n".join(lines+["","원본 출처 · 영상 구간 편집"]+credits),"hashtags":f"{tag} #쇼츠 #TOP4"})
             job=queue_render(pid)
             record.update(state="render",jobId=job["id"],ranked=markers)
@@ -1401,6 +1765,8 @@ def render_famous(pid,record,candidates):
                 return
             record.update(state="error",message=str(exc)[:170] if isinstance(exc,ValueError) else "영상 편집에 실패했습니다. 소재를 확인하고 다시 시도하세요.")
             production_activity(pid,record,record["message"])
+        if record.get("chooseSources"):
+            FAMOUS_POOL.submit(advance_famous_batch)
 
 def reserve_short(pid,body):
     with LOCK:
@@ -1871,6 +2237,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self.fail("미리보기 인증 필요",401)
                 selected=next((row for row in render_versions(pid) if row["id"]==version),None)
                 return self.file(pd(pid)/selected["path"]) if selected else self.fail("완성본 없음",404)
+            if len(parts)==4 and parts[0]=="source-preview":
+                _,pid,sid,ticket=parts
+                if self.headers.get("Host")!=f"127.0.0.1:{self.server.server_port}" or not hmac.compare_digest(ticket,preview_ticket(pid,"source/"+sid)):
+                    return self.fail("미리보기 인증 필요",401)
+                return self.file(media_file(pid,sid))
             if path=="/health" or path.startswith("/api/"):
                 if not self.authorized():return self.fail("인증 필요",401)
                 if path=="/health":
@@ -1879,6 +2250,13 @@ class Handler(BaseHTTPRequestHandler):
                 if path=="/api/production/youtube":
                     return self.ok(youtube_publish.channel(youtube_publish.token()))
                 if path=="/api/session/status":return self.ok({"authenticated":True})
+                if path=="/api/insights/naver":
+                    return self.ok({"categories":naver_datalab.CATEGORIES,"periods":naver_datalab.PERIODS,
+                                    "defaultCategory":naver_datalab.DEFAULT_CATEGORY})
+                if path=="/api/insights/itemscout/trends":
+                    return self.ok(BROWSER_SEARCH.itemscout_trends())
+                if len(parts)==6 and parts[1:4]==["insights","naver","rank"]:
+                    return self.ok(datalab_rank(parts[4],parts[5]))
                 if path=="/api/collect/capabilities":return self.ok(capabilities())
                 if path=="/api/collect/browser/diagnose":return self.ok(BROWSER_SEARCH.diagnose())
                 if path=="/api/collect/browser/platforms":return self.ok(BROWSER_SEARCH.platforms())
@@ -1888,10 +2266,18 @@ class Handler(BaseHTTPRequestHandler):
                 if path=="/api/settings/bgm":return self.ok({"options":bgm_settings(),"tracks":shorts_music.library(DATA/"bgm",FFPROBE)})
                 if path=="/api/settings/publication":return self.ok(setting("publication-presets",{}))
                 if len(parts)==4 and parts[1:3]==["settings","bgm"]:
-                    track=shorts_music.entries(DATA/"bgm").get(parts[3])
+                    track_id=parts[3]
+                    category=track_id.removeprefix("default-")
+                    if track_id.startswith("default-") and category in famous.THEMES:
+                        with tempfile.TemporaryDirectory(prefix="isom-bgm-preview-") as folder:
+                            path=shorts_music.prepare(Path(folder),category)["path"]
+                            return self.file(Path(folder)/path)
+                    track=shorts_music.entries(DATA/"bgm").get(track_id)
                     return self.file(track) if track else self.fail("음원 없음",404)
                 if path=="/api/collect/video/status":return self.ok(video_download.status(ROOT))
                 if path=="/api/collect/youtube/key":return self.ok(providers.youtube_key_status())
+                if path=="/api/settings/tts":return self.ok(TYPECAST.status())
+                if path=="/api/settings/tts/voices":return self.ok(TYPECAST.voices())
                 if path=="/api/collect/seller/affiliate":return self.ok(AFFILIATE.status())
                 if path=="/api/collect/seller/affiliate/image-signature":return self.ok(AFFILIATE_IMAGE.status())
                 if path=="/api/start/coupang":return self.ok(COUPANG.status())
@@ -1911,6 +2297,7 @@ class Handler(BaseHTTPRequestHandler):
                     if len(parts)==3:return self.ok(p)
                     if parts[3]=="timeline":return self.ok(p["timeline"])
                     if parts[3]=="rank-edit":return self.ok(rank_edit_view(pid))
+                    if parts[3]=="famous-sources" and len(parts)==4:return self.ok(famous_source_choices(pid))
                     if parts[3]=="music":return self.ok(project_music(pid))
                     if parts[3]=="preview":
                         versions=render_versions(pid)
@@ -1929,6 +2316,11 @@ class Handler(BaseHTTPRequestHandler):
                         version=next((r for r in render_versions(pid) if r["id"]==parts[4]),None)
                         return self.file(pd(pid)/version["path"]) if version else self.fail("이전 완성본 없음",404)
                     if parts[3]=="media" and len(parts)==5:return self.file(media_file(pid,parts[4]))
+                    if parts[3]=="source-preview" and len(parts)==5:
+                        sid=parts[4]
+                        if not any(item["id"]==sid and item["kind"]=="video" and item["local_path"] for item in p["items"]):
+                            return self.fail("원본 영상 없음",404)
+                        return self.ok({"path":f"/source-preview/{pid}/{sid}/{preview_ticket(pid,'source/'+sid)}"})
                     if parts[3]=="render" and p["render"]:return self.file(pd(pid)/p["render"]["path"])
                     if parts[3]=="thumbnail" and p["render"] and p["render"].get("thumbnail"):return self.file(pd(pid)/p["render"]["thumbnail"])
                     if parts[3]=="voice" and p["script"] and p["script"].get("voicePath"):return self.file(pd(pid)/p["script"]["voicePath"])
@@ -2023,6 +2415,27 @@ class Handler(BaseHTTPRequestHandler):
                         os.replace(stage,target)
                 return self.ok({"name":target.stem})
             d=self.json_request(8*1024*1024 if path=="/api/collect/public/import" else 6*1024*1024 if path=="/api/collect/seller/parse" else 2*1024*1024)
+            if path=="/api/settings/tts":return self.ok(TYPECAST.configure(d.get("key")))
+            if path=="/api/settings/tts/test":return self.ok({"voices":len(TYPECAST.voices(refresh=True))})
+            if path=="/api/settings/tts/preview":
+                provider=d.get("provider")
+                if provider not in ("local","typecast"):raise ValueError("미리 들을 TTS 방식을 선택하세요.")
+                text="4위, 고양이의 점프. 3위, 강아지의 공중 캐치!"
+                with tempfile.TemporaryDirectory(prefix="isom-tts-preview-") as temporary:
+                    folder=Path(temporary)
+                    if provider=="local":
+                        voice=local_voice(folder,text)
+                    else:
+                        voice=folder/"narration.wav"
+                        voice.write_bytes(TYPECAST.synthesize(text,TYPECAST.voice(d.get("voiceId"))))
+                    if probe(voice)<=0:raise ValueError("미리 들을 음성을 읽지 못했습니다.")
+                    return self.file(voice)
+            if path=="/api/insights/naver/import":
+                key=datalab_key(d.get("category"),d.get("period"))
+                rank=naver_datalab.pasted_rank(d.get("text"))
+                return self.ok(save_setting(key,rank))
+            if path=="/api/insights/itemscout/search":
+                return self.ok(BROWSER_SEARCH.itemscout_search(d.get("keyword")))
             if path=="/api/settings/bgm":return self.ok(save_setting("bgm",shorts_music.options(d)))
             if path=="/api/settings/theme":
                 if d.get("theme") not in ("dark","light","midnight"):raise ValueError("지원하는 화면 테마를 선택하세요.")
@@ -2073,7 +2486,6 @@ class Handler(BaseHTTPRequestHandler):
             if path=="/api/collect/video/download":return self.ok(start_download_job(d["projectId"],d.get("sourceId")))
             if path=="/api/collect/search":return self.ok(COLLECTOR.start(d["projectId"],{**d,"browser":False}))
             if path=="/api/collect/browser/download":
-                import tempfile
                 pid=d["projectId"];project(pid)
                 item=next((i for i in items(pid) if i["id"]==d.get("sourceId")),None)
                 if not item:raise ValueError("출처 후보를 찾을 수 없습니다.")
@@ -2090,7 +2502,8 @@ class Handler(BaseHTTPRequestHandler):
             if path=="/api/production/famous/start":return self.ok(start_famous(d))
             if path=="/api/production/famous/cancel":return self.ok(cancel_famous(d["projectId"]))
             if path=="/api/production/famous/retry-sources":return self.ok(retry_famous_sources(d["projectId"]))
-            if path=="/api/production/famous/render":return self.ok(queue_famous(d["projectId"]))
+            if path=="/api/production/famous/check-caption":return self.ok(check_famous_caption(d["projectId"],d["sourceId"]))
+            if path=="/api/production/famous/render":return self.ok(queue_famous(d["projectId"],source_ids=d.get("sourceIds")))
             if path=="/api/production/create":return self.ok(create_short(d))
             if path=="/api/production/reserve":return self.ok(reserve_short(d["projectId"],d))
             if path=="/api/production/upload":return self.ok(upload_short(d["projectId"],d))

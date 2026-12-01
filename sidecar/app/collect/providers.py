@@ -79,13 +79,16 @@ def capabilities():
             mode, status, label = "manual", "manual", "직접 검색 / 출처 담기"
         rows.append({"platform": platform, "mode": mode, "status": status, "label": label})
     return rows
-def plan(value,selected):
+def plan(value,selected,*,query_language=None):
     q=queries(value)
+    if query_language is not None and (query_language not in q or not q[query_language]):
+        raise ValueError("선택한 언어의 검색어가 없습니다.")
     if not isinstance(selected,list) or not selected or len(selected)>len(PLATFORMS) or any(x not in PLATFORMS for x in selected) or len(set(selected))!=len(selected):raise ValueError("검색 플랫폼을 선택하세요")
     caps={x["platform"]:x for x in capabilities()}
     rows=[]
     for p in selected:
-        keyword=(q["zh"] if p in ZH else q["en"] if p in ("틱톡",) else q["ko"]) or q["ko"] or q["en"] or q["zh"]
+        keyword=q[query_language] if query_language else (
+            (q["zh"] if p in ZH else q["en"] if p=="틱톡" else q["ko"]) or q["ko"] or q["en"] or q["zh"])
         cap=caps[p];rows.append({**cap,"query":keyword,"searchUrl":search_link(p,keyword),"count":0,"state":"queued" if cap["mode"] in ("api","public") else cap["status"],"error":None})
     return q,rows
 def canonical_url(url):

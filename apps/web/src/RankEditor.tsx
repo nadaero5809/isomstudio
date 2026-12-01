@@ -24,13 +24,14 @@ export function loadRankOptions():RankOptions{
   }catch{return {position:'middle',blur:'auto'};}
 }
 
-export function RankOptionsFields({value,change,disabled}:{value:RankOptions;change:(value:RankOptions)=>void;disabled:boolean}){
+export function RankOptionsFields({value,change,disabled,blurLocked=false}:{value:RankOptions;change:(value:RankOptions)=>void;
+  disabled:boolean;blurLocked?:boolean}){
   return <div className="compact-row wrap">
     <label>순위 자막 위치 <select className="in" value={value.position} disabled={disabled}
       onChange={e=>change({...value,position:e.target.value as RankOptions['position']})}>
       <option value="upper">왼쪽 위</option><option value="middle">왼쪽 가운데</option><option value="lower">왼쪽 아래</option>
     </select></label>
-    <label>원본 자막 <select className="in" value={value.blur} disabled={disabled}
+    <label>원본 자막 <select className="in" aria-label="원본 자막 처리" value={blurLocked?'off':value.blur} disabled={disabled||blurLocked}
       onChange={e=>change({...value,blur:e.target.value as RankOptions['blur']})}>
       <option value="auto">자동 블러</option><option value="off">끄기</option>
     </select></label>

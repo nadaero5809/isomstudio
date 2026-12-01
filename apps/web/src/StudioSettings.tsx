@@ -1,4 +1,4 @@
-import React,{useEffect,useState} from 'react';
+import React,{useEffect,useRef,useState} from 'react';
 import {sourcePlatforms} from './features/board/collection';
 import {PublicationFields,emptyPublication,type PublicationValues} from './Publication';
 
@@ -8,19 +8,66 @@ type Track={id:string;name:string;duration:number};
 type MusicLibrary={options:MusicOptions;tracks:Track[]};
 type Storage={path:string;free:number;state:string;progress:number;error?:string;target?:string};
 type Codex={state:string;version?:string;path?:string};
-const stateText:Record<string,string>={signed_out:'로그인 전',checking:'로그인 확인 중',connected:'연결됨',check:'만료·확인 필요',unknown:'상태 확인 불가'};
+type LoginState='signed_out'|'checking'|'connected'|'check'|'closed'|'unknown'|'external';
+const loginStates:Record<LoginState,{label:string;tone:string;detail:string}>={
+  signed_out:{label:'로그인 전',tone:'n',detail:'로그인 창을 열어 계정에 로그인하세요.'},
+  checking:{label:'확인 중',tone:'b',detail:'플랫폼 화면에서 로그인 상태를 확인하고 있습니다.'},
+  connected:{label:'로그인됨',tone:'g',detail:'검색 전용 Chrome에서 계정 프로필을 확인했습니다.'},
+  check:{label:'로그인 필요',tone:'y',detail:'열린 Chrome 창에서 로그인 또는 인증을 완료하세요.'},
+  closed:{label:'창 닫힘',tone:'y',detail:'상태 확인을 누르면 같은 검색 세션에서 플랫폼 페이지를 다시 엽니다.'},
+  unknown:{label:'확인 불가',tone:'y',detail:'플랫폼 화면에서 프로필을 확인한 뒤 상태 확인을 누르세요.'},
+  external:{label:'Chrome에서 확인',tone:'b',detail:'유튜브 로그인 상태는 일반 Chrome 오른쪽 위의 프로필에서 확인하세요. 앱의 자동 검색은 YouTube Data API 키를 사용합니다.'},
+};
+const loginPlatforms=['유튜브','틱톡','샤오홍슈',...sourcePlatforms.filter(name=>!['유튜브','틱톡','샤오홍슈'].includes(name))];
 
-export function MusicFields({options,tracks,change}:{options:MusicOptions;tracks:Track[];change:(value:MusicOptions)=>void}){
-  return <div className="compact-row wrap">
-    <label>배경음악 <select className="in" value={options.mode} onChange={e=>change({...options,mode:e.target.value as MusicOptions['mode']})}>
+export function AudioPreview({ids,readTrack,volume=1,label,disabled=false}:{ids:string[];readTrack:(id:string)=>Promise<Blob>;
+  volume?:number;label:string;disabled?:boolean}){
+  const [requested,setRequested]=useState<{id:string}|null>(null);
+  const [source,setSource]=useState('');
+  const [error,setError]=useState('');
+  const audio=useRef<HTMLAudioElement>(null);
+  useEffect(()=>{
+    if(!requested)return;
+    let active=true,url='';
+    void readTrack(requested.id).then(file=>{
+      if(!active)return;
+      url=URL.createObjectURL(file);
+      setSource(url);
+    }).catch(reason=>{if(active)setError(reason instanceof Error?reason.message:'음원을 불러오지 못했습니다.');});
+    return ()=>{active=false;if(url)URL.revokeObjectURL(url);};
+  },[requested,readTrack]);
+  useEffect(()=>{if(audio.current)audio.current.volume=volume;},[volume,source]);
+  return <div className="music-preview">
+    <span>미리 듣기</span>
+    {!source&&<button type="button" className="btn sm" aria-label={label+' 미리 듣기'} disabled={disabled||!ids.length||!!requested&&!error}
+      onClick={()=>{setError('');setRequested({id:ids[Math.floor(Math.random()*ids.length)]});}}>{requested&&!error?'불러오는 중…':'▶ 재생'}</button>}
+    {source&&<audio ref={audio} controls autoPlay aria-label={label+' 미리 듣기 재생기'} src={source}
+      onError={()=>{setSource('');setError('음원을 재생하지 못했습니다.');}}/>}
+    {error&&<small role="alert">{error}</small>}
+  </div>;
+}
+
+export function MusicFields({options,tracks,change,preview}:{options:MusicOptions;tracks:Track[];change:(value:MusicOptions)=>void;
+  preview?:{readTrack:(id:string)=>Promise<Blob>;category:string}}){
+  const track=tracks.find(item=>item.id===options.track);
+  const selected=options.mode==='track'?'track:'+options.track:options.mode;
+  const previewIds=options.mode==='random'?tracks.map(item=>item.id):
+    options.mode==='track'&&track?[track.id]:options.mode==='default'&&preview?['default-'+preview.category]:[];
+  return <div className={'compact-row wrap music-fields'+(preview?' with-music-preview':'')}>
+    <label className="music-choice">배경음악 <select className="in" aria-label="배경음악" value={selected} onChange={e=>{
+      const value=e.target.value;
+      change(value.startsWith('track:')?{...options,mode:'track',track:value.slice(6)}:
+        {...options,mode:value as 'default'|'random'|'none'});
+    }}>
       <option value="default">기본 음악</option><option value="random">내 음악 무작위</option>
-      <option value="track">지정 곡</option><option value="none">사용 안 함</option>
+      <option value="none">사용 안 함</option>
+      {options.mode==='track'&&!track&&<option disabled value={selected}>{options.track?'편에 저장된 음원':'곡 선택'}</option>}
+      {!!tracks.length&&<optgroup label="내 음악">
+        {tracks.map(item=><option key={item.id} value={'track:'+item.id}>{item.name} · {item.duration.toFixed(1)}초</option>)}
+      </optgroup>}
     </select></label>
-    {options.mode==='track'&&<label>음원 <select className="in" value={options.track} onChange={e=>change({...options,track:e.target.value})}>
-      <option value="">곡 선택</option>{options.track&&!tracks.some(track=>track.id===options.track)&&<option value={options.track}>편에 저장된 음원</option>}
-      {tracks.map(track=><option key={track.id} value={track.id}>{track.name} · {track.duration.toFixed(1)}초</option>)}
-    </select></label>}
-    {options.mode!=='none'&&<label>볼륨 {Math.round(options.volume*100)}% <input aria-label="배경음악 볼륨" type="range" min="0" max="100" value={Math.round(options.volume*100)} onChange={e=>change({...options,volume:Number(e.target.value)/100})}/></label>}
+    {options.mode!=='none'&&<label className="music-volume">볼륨 {Math.round(options.volume*100)}% <input aria-label="배경음악 볼륨" type="range" min="0" max="100" value={Math.round(options.volume*100)} onChange={e=>change({...options,volume:Number(e.target.value)/100})}/></label>}
+    {preview&&options.mode!=='none'&&<AudioPreview key={selected+'/'+preview.category} ids={previewIds} readTrack={preview.readTrack} volume={options.volume} label="배경음악"/>}
   </div>;
 }
 
@@ -52,7 +99,11 @@ export function StudioSettings({request,upload,readTrack,refreshCodex,initialPla
   readTrack:(id:string)=>Promise<Blob>;refreshCodex:()=>void;initialPlatform?:string;section:'codex'|'platforms'|'files'}){
   const [status,setStatus]=useState(''),[busy,setBusy]=useState(false);
   const [codex,setCodex]=useState<Codex|null>(null),[cliPath,setCliPath]=useState('');
-  const [platforms,setPlatforms]=useState<Record<string,string>>({});
+  const [platforms,setPlatforms]=useState<Record<string,LoginState>>({});
+  const [platformStatus,setPlatformStatus]=useState('');
+  const [platformError,setPlatformError]=useState('');
+  const [platformBusy,setPlatformBusy]=useState('');
+  const platformPollVersion=useRef(0);
   const [library,setLibrary]=useState<MusicLibrary|null>(null),[listening,setListening]=useState('');
   const [storage,setStorage]=useState<Storage|null>(null),[folder,setFolder]=useState('');
   const [preset,setPreset]=useState<PublicationValues>(emptyPublication('ko'));
@@ -69,7 +120,12 @@ export function StudioSettings({request,upload,readTrack,refreshCodex,initialPla
       void request<Record<string,PublicationValues>>('/api/settings/publication').then(value=>{setPresets(value);if(value.ko)setPreset(value.ko)}).catch(()=>{});
     }
     const load=()=>{
-      if(section==='platforms')void request<Record<string,string>>('/api/collect/browser/platforms').then(setPlatforms).catch(()=>{});
+      if(section==='platforms'&&platformPollVersion.current%2===0){
+        const version=platformPollVersion.current;
+        void request<Record<string,LoginState>>('/api/collect/browser/platforms').then(states=>{
+          if(platformPollVersion.current===version)setPlatforms(states);
+        }).catch(()=>{});
+      }
       if(section==='files')void request<Storage>('/api/settings/storage').then(setStorage).catch(()=>{});
     };
     load();
@@ -78,6 +134,24 @@ export function StudioSettings({request,upload,readTrack,refreshCodex,initialPla
     return()=>window.clearInterval(timer);
   },[request,section]);
   useEffect(()=>()=>{if(listening)URL.revokeObjectURL(listening)},[listening]);
+  async function platformAction(name:string,label:string,action:'login'|'logout'|'check'){
+    if(platformPollVersion.current%2!==0)return;
+    platformPollVersion.current++;
+    setPlatformBusy(name);setPlatformError('');
+    setPlatformStatus(action==='login'?`Chrome에서 ${label} 로그인 창을 여는 중입니다.`:'');
+    try{
+      const {state}=await request<{state:LoginState}>('/api/collect/browser/platforms',{platform:name,action});
+      setPlatforms(previous=>({...previous,[name]:state}));
+      setPlatformStatus(state==='external'
+        ? (action==='login'?'Chrome에서 Google 로그인 화면을 열었습니다.':'Chrome에서 유튜브를 열었습니다. 오른쪽 위 프로필을 확인하세요.')
+        : action==='login'&&state!=='connected'
+        ? `Chrome에서 ${label} 창을 열었습니다. 창이 뒤에 있으면 Alt+Tab으로 찾으세요.`
+        : `${label} · ${loginStates[state].label}`);
+    }catch(error){
+      setPlatformStatus('');
+      setPlatformError(`${label} · ${error instanceof Error?error.message:String(error)}`);
+    }finally{platformPollVersion.current++;setPlatformBusy('');}
+  }
   const notice=status&&<small role="status">{status}</small>;
   if(section==='codex')return <div className="stack">
     <div className="compact-row wrap"><span className="tag b">Codex CLI</span><b>{codex?({available:'감지됨',login:'로그인 필요',missing:'실행 파일 없음',error:'실행 오류'}[codex.state]||codex.state):'확인 중'}</b>
@@ -90,17 +164,28 @@ export function StudioSettings({request,upload,readTrack,refreshCodex,initialPla
     </details>{notice}
   </div>;
   if(section==='platforms')return <div className="platform-settings">
-    {sourcePlatforms.map(name=><div key={name} className={'compact-row platform-setting'+(initialPlatform===name?' highlighted':'')}>
-      <b>{name==='인스타'?'인스타그램':name}</b><small>{stateText[platforms[name]||'signed_out']}</small><div className="spacer"/>
-      <button className="btn xs" disabled={busy} onClick={()=>run(async()=>{
-        const result=await request<{state:string}>('/api/collect/browser/platforms',{platform:name,action:'login'});
-        setPlatforms(previous=>({...previous,[name]:result.state}));
-      })}>로그인</button>
-      <button className="btn xs ghost" disabled={busy||!platforms[name]||platforms[name]==='signed_out'} onClick={()=>run(async()=>{
-        await request('/api/collect/browser/platforms',{platform:name,action:'logout'});setPlatforms(previous=>({...previous,[name]:'signed_out'}));
-      })}>로그아웃</button>
-    </div>)}
-    <small className="muted">열린 플랫폼 탭에서 직접 로그인하세요. 검색 전용 브라우저는 앱을 닫을 때 함께 종료됩니다.</small>{notice}
+    <p className="muted">플랫폼 옆 <b>로그인 창 열기</b>를 누르면 Google Chrome이 열립니다.</p>
+    {loginPlatforms.map(name=>{
+      const label=name==='인스타'?'인스타그램':name;
+      const state=name==='유튜브'?'external':platforms[name]||'signed_out';
+      const {label:stateLabel,tone,detail}=loginStates[platformBusy===name?'checking':state];
+      const loginLabel=state==='connected'?'연결 창 보기':'로그인 창 열기';
+      return <section key={name} aria-label={`${label} 수집 연결`} className={'platform-setting'+(initialPlatform===name?' highlighted':'')}>
+        <div className="compact-row wrap">
+          <b>{label}</b><span className={`tag ${tone}`} aria-live="polite">{stateLabel}</span><div className="spacer"/>
+          <button className={`btn sm ${state==='connected'?'':'primary'}`} disabled={!!platformBusy}
+            aria-label={`${label} ${loginLabel}`} onClick={()=>void platformAction(name,label,'login')}>
+            <span aria-hidden="true">↗</span> {loginLabel}</button>
+          <button className="btn sm" disabled={!!platformBusy||state==='signed_out'} aria-label={`${label} 상태 확인`}
+            onClick={()=>void platformAction(name,label,'check')}>{state==='external'?'프로필 확인 ↗':'상태 확인'}</button>
+          {state!=='signed_out'&&state!=='external'&&<button className="btn xs ghost" disabled={!!platformBusy} aria-label={`${label} 로그아웃`}
+            onClick={()=>void platformAction(name,label,'logout')}>로그아웃</button>}
+        </div>
+        <small className="muted">{detail}</small>
+      </section>;
+    })}
+    {platformStatus&&<p role="status">{platformStatus}</p>}
+    {platformError&&<p role="alert" className="seller-result bad">{platformError}</p>}
   </div>;
   return <>
     <section className="panel settings-extra stack"><h3>배경음악</h3>
